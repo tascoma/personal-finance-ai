@@ -36,7 +36,8 @@ External services this app depends on:
 - **Supabase** — managed PostgreSQL accessed via `asyncpg`; schema managed by Alembic (not Supabase's UI). Two databases via Pro-plan branching:
   - **Prod project** — the persistent main branch; the Render prod service and local `.env` connect here
   - **Stage branch** — persistent; the Render staging backend connects here. Migrations reach it when `main` deploys to staging, and reach prod when that commit is released
-- **Anthropic (Claude)** — LLM backing the Pydantic-AI agents under `app/agents/`; requires `ANTHROPIC_API_KEY`
+- **Pydantic AI Gateway** — every agent under `app/agents/` calls Claude Haiku 5.5 through the gateway; requires `PYDANTIC_AI_GATEWAY_API_KEY`. The model is chosen in `app/agents/models.py`
+- **Pydantic Logfire** — traces of agent runs (steps, timing, tokens, cost) when `LOGFIRE_TOKEN` is set. Prompt and reply content is left out
 - **PyPI** (via `uv`) and the **npm registry** — package sources used at build time
 
 ## Features
@@ -78,7 +79,8 @@ Fill in `backend/.env`. Get the `DATABASE_URL` from **Supabase → Project Setti
 APP_ENV=development
 SECRET_KEY=changeme                  # must be a strong random value in production
 DATABASE_URL=postgresql+asyncpg://postgres.YOUR_PROJECT_REF:YOUR_PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres
-ANTHROPIC_API_KEY=your-api-key-here
+PYDANTIC_AI_GATEWAY_API_KEY=your-gateway-key
+LOGFIRE_TOKEN=                       # optional; blank turns tracing off
 ALLOWED_ORIGINS=http://localhost:5173
 ACCESS_TOKEN_EXPIRE_MINUTES=60       # optional, default 60
 REFRESH_TOKEN_EXPIRE_DAYS=30         # optional, default 30

@@ -22,9 +22,9 @@ app, a native iOS app, and the FastAPI docs UI (non-prod only).
                        │ asyncpg
                        ▼
             ┌──────────────────┐        ┌────────────────┐
-            │ Supabase Postgres │        │ Anthropic Claude│
-            │ (schema owned by  │        │ (Sonnet, via    │
-            │  Alembic)         │        │  Pydantic-AI)   │
+            │ Supabase Postgres │        │ Claude Haiku    │
+            │ (schema owned by  │        │ (via Pydantic   │
+            │  Alembic)         │        │  AI Gateway)    │
             └──────────────────┘        └────────────────┘
 ```
 
@@ -114,9 +114,13 @@ review queue); see `services/period.delete_period` and its regression test in
 ## Agent pipeline (`app/agents/`)
 
 Each agent module defines only a system prompt and a Pydantic output type,
-then calls `build_agent()` / `run_agent()` from `_base.py`, which wires every
-agent to the same Claude model (`settings.anthropic_model`, default
-`claude-sonnet-4-6`) via Pydantic-AI's `AnthropicModel`/`AnthropicProvider`.
+then calls `build_agent()` / `run_agent()` from `_base.py`. Agents are built
+without a model; `run_agent` passes `get_model(AGENT_MODEL)` from `models.py`,
+so every agent uses the same model (`gateway/anthropic:claude-haiku-5-5`)
+through Pydantic AI Gateway, and importing an agent never needs a key. The
+model is built once at startup (`load_default_models()`). Agent runs are
+traced to Logfire when `LOGFIRE_TOKEN` is set, without prompt or reply
+content (`app/core/tracing.py`).
 `run_agent` wraps any failure as `AgentError` so route handlers catch that one
 narrow type instead of bare `Exception` — internal exception text never
 reaches clients (mapped to a generic 502).
@@ -187,8 +191,10 @@ XcodeGen source of truth; the `.xcodeproj` is generated and gitignored.
     backend and local dev. Bootstrapped empty (no prod data
     carryover).
   - Both `DATABASE_URL`s are the transaction-pooler URI on port 6543.
-- **Anthropic** — Claude is the model behind every agent; requires
-  `ANTHROPIC_API_KEY` (and `ANTHROPIC_MODEL` to override the default).
+- **Pydantic AI Gateway** — every agent calls Claude Haiku 5.5 through it;
+  requires `PYDANTIC_AI_GATEWAY_API_KEY`. Change the model in
+  `app/agents/models.py`.
+- **Pydantic Logfire** — agent-run traces when `LOGFIRE_TOKEN` is set.
 
 ## Security notes
 

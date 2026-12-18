@@ -14,9 +14,10 @@ import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 
-# Provide a dummy key so Agent(...) construction succeeds at import time.
-# Tests patch run_* functions directly, so this key is never sent to the API.
-os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
+# Tests never call a real model or send traces, whatever backend/.env holds.
+# Environment variables win over the .env file.
+os.environ["PYDANTIC_AI_GATEWAY_API_KEY"] = ""
+os.environ["LOGFIRE_TOKEN"] = ""
 
 # Public registration is disabled by default (single-user deployment); the test
 # suite exercises the /auth/register endpoint, so re-enable it for tests.
