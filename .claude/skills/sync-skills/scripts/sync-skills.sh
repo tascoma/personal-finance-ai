@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Sync this repo's skills/ with the upstream template.
+# Sync this repo's .claude/skills/ with the upstream template's skills/.
 #
-# Pulls new and updated skills from the template repo into ./skills and stages
+# Pulls new and updated skills from the template repo into ./.claude/skills and stages
 # them for review. Repo-local skills that don't exist upstream are left alone.
 #
 # Override the source with env vars:
@@ -29,18 +29,20 @@ fi
 echo "Fetching skills from $TEMPLATE_URL ($TEMPLATE_REF)..."
 git fetch --quiet template "$TEMPLATE_REF"
 
-# Bring upstream skills/ into the working tree + index. This adds/updates the
+# Bring upstream skills/ into .claude/skills and stage it. This adds/updates the
 # paths present upstream; it does not delete repo-local skills.
-git checkout "template/$TEMPLATE_REF" -- skills
+mkdir -p .claude
+git archive "template/$TEMPLATE_REF" skills | tar -x -C .claude
+git add .claude/skills
 
 echo
-if git diff --staged --quiet -- skills; then
+if git diff --staged --quiet -- .claude/skills; then
   echo "Already in sync — no skill changes from upstream."
 else
-  echo "Upstream skills synced into ./skills (staged). Review, then commit:"
-  git status --short -- skills
+  echo "Upstream skills synced into ./.claude/skills (staged). Review, then commit:"
+  git status --short -- .claude/skills
   echo
-  echo "  git diff --staged skills                  # inspect the changes"
+  echo "  git diff --staged .claude/skills          # inspect the changes"
   echo "  git commit -m 'Sync skills from template' # keep them"
-  echo "  git restore --staged --worktree skills    # abort and discard"
+  echo "  git restore --staged --worktree .claude/skills  # abort and discard"
 fi

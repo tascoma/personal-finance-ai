@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     # env is the sandbox, so this should be True for local dev too.
     apns_use_sandbox: bool = True
 
-    model_config = {"env_file": Path(__file__).resolve().parents[3] / ".env"}
+    model_config = {"env_file": Path(__file__).resolve().parents[2] / ".env"}
 
     @model_validator(mode="after")
     def _normalize_database_url(self) -> "Settings":

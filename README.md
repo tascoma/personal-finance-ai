@@ -29,15 +29,15 @@ A personal double-entry accounting system with an AI-powered document and transa
 
 External services this app depends on:
 
-- **GitHub** (`tascoma/personal-finance-ai`) — source repository. Pushes to `main` deploy to prod; pushes to `dev` deploy to staging.
-- **Render** — runs two Dockerized web services in the `oregon` region, each with its own `DATABASE_URL`:
-  - **Production** (`personal-finance-ai`) — tracks `main`, at https://personal-finance-agent-ipuu.onrender.com
-  - **Staging** (`personal-finance-ai-stage`) — tracks `dev`, at https://personal-finance-agent-1-tqet.onrender.com
+- **GitHub** (`tascoma/personal-finance-ai`) — source repository. GitHub Actions runs CI on every pull request and every push to `main`.
+- **Render** — a native Python backend (no Docker) and a static frontend site per environment, all in `oregon`, declared in [`render.yaml`](render.yaml). See [Deployment](#deployment).
+  - **Staging** — backend `personal-finance-ai-stage` at https://personal-finance-agent-1-tqet.onrender.com, frontend `personal-finance-ai-frontend-stage`
+  - **Production** — backend `personal-finance-ai` at https://personal-finance-agent-ipuu.onrender.com, frontend `personal-finance-ai-frontend`
 - **Supabase** — managed PostgreSQL accessed via `asyncpg`; schema managed by Alembic (not Supabase's UI). Two databases via Pro-plan branching:
   - **Prod project** — the persistent main branch; the Render prod service and local `.env` connect here
-  - **Stage branch** — persistent, tied to git `dev`; the Render staging service connects here. Schema is promoted by merging `dev` → `main`
+  - **Stage branch** — persistent; the Render staging backend connects here. Migrations reach it when `main` deploys to staging, and reach prod when that commit is released
 - **Anthropic (Claude)** — LLM backing the Pydantic-AI agents under `app/agents/`; requires `ANTHROPIC_API_KEY`
-- **PyPI** (via `uv`), **npm registry**, and **Docker Hub / GHCR** — package and base-image sources used at build time
+- **PyPI** (via `uv`) and the **npm registry** — package sources used at build time
 
 ## Features
 
@@ -58,20 +58,21 @@ External services this app depends on:
 
 ### 1. Install dependencies
 
-From the project root:
+The Python project (`pyproject.toml`, `uv.lock`) lives in `backend/`:
 
 ```bash
-uv venv
+cd backend
 uv sync
 ```
 
 ### 2. Configure environment
 
 ```bash
+cd backend
 cp .env.example .env
 ```
 
-Fill in `.env` (lives at the project root). Get the `DATABASE_URL` from **Supabase → Project Settings → Database → Transaction pooler** (URI tab, port 6543):
+Fill in `backend/.env`. Get the `DATABASE_URL` from **Supabase → Project Settings → Database → Transaction pooler** (URI tab, port 6543):
 
 ```env
 APP_ENV=development
@@ -87,7 +88,7 @@ REFRESH_TOKEN_EXPIRE_DAYS=30         # optional, default 30
 
 ```bash
 cd backend
-alembic upgrade head
+uv run alembic upgrade head
 ```
 
 This creates all tables in your Supabase database. Run this once on first setup and after pulling any schema changes.
@@ -144,8 +145,42 @@ See [`ios/README.md`](ios/README.md) for the auth/cookie flow, the `@DecimalStri
 Tests use an in-memory SQLite database and do not require a live PostgreSQL connection:
 
 ```bash
+cd backend
+uv run ruff check .
 uv run pytest
+
+cd ../frontend
+npm run lint
+npm test
+npm run build
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same commands.
+
+## Deployment
+
+| | Staging | Production |
+|---|---|---|
+| Deploys | Automatically, after CI passes on `main` | By hand |
+| Backend | `personal-finance-ai-stage` (free plan) | `personal-finance-ai` (starter plan) |
+| Database | Supabase `stage` branch | Supabase prod project |
+
+Each environment has a native Python backend and a static frontend site. The static site serves the built React app and rewrites `/api/*` to its backend, so the browser stays on one origin. The iOS app calls the backend URLs directly.
+
+### Release a change
+
+1. Open a pull request into `main` and merge it once CI passes.
+2. Staging deploys after CI passes again on `main`. Render deploys a service only when files in its folder (`backend/` or `frontend/`) changed.
+3. Check the change on staging.
+4. In Render, use **Manual Deploy → Deploy a specific commit** on the production services, with the commit you checked. If both changed, deploy the backend first.
+
+Migrations run before the new code is live: in the build command on staging (the free plan has no pre-deploy command) and in the pre-deploy command on production. Keep them compatible with the version that is still running: add a column in one release, and remove the old one in a later release. Rolling back in Render doesn't undo a migration.
+
+### Change Render settings
+
+[`render.yaml`](render.yaml) describes all four services. Change settings there, not in the dashboard, where the next sync would overwrite them. Automatic syncing is off: after merging, review and approve the plan on the Blueprint in Render. Secret values (`sync: false`) are set in Render, never in the file.
+
+The backend runs a single uvicorn worker on purpose: the `slowapi` auth rate limiter keeps its counters in process memory.
 
 ## Authentication
 
@@ -279,7 +314,11 @@ personal-finance-ai/
 │   ├── scripts/                 # One-off operational/diagnostic scripts
 │   ├── tests/                   # pytest suite (SQLite in-memory)
 │   ├── logs/                    # Runtime logs (gitignored)
-│   └── uploads/                 # Uploaded documents (gitignored)
+│   ├── uploads/                 # Uploaded documents (gitignored)
+│   ├── .env                     # Local secrets (gitignored)
+│   ├── .env.example             # Documents required env vars
+│   ├── pyproject.toml
+│   └── uv.lock
 ├── frontend/
 │   ├── src/
 │   │   ├── api/                 # Typed API client
@@ -299,10 +338,8 @@ personal-finance-ai/
 │   ├── Widget/                  # WidgetKit Home Screen widget
 │   ├── Shared/                  # Code shared between app + widget
 │   └── README.md                # iOS-specific setup, auth model, conventions
-├── .env                         # Local secrets (gitignored)
-├── .env.example                 # Documents required env vars
-├── pyproject.toml
-└── uv.lock
+├── .github/workflows/ci.yml     # CI: backend lint + tests, frontend lint + tests + build
+└── render.yaml                  # Render Blueprint: staging + production
 ```
 
 ## Domain concepts

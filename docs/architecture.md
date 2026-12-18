@@ -14,9 +14,9 @@ app, a native iOS app, and the FastAPI docs UI (non-prod only).
        └────────────┬────────────┘
                      ▼
             ┌──────────────────┐
-            │   FastAPI app     │   Render web service (Docker)
-            │  routes/services  │   prod: main branch
-            │  agents (Pydantic-│   stage: dev branch
+            │   FastAPI app     │   Render web service (native Python)
+            │  routes/services  │   stage: main, after CI passes
+            │  agents (Pydantic-│   prod: deployed by hand
             │  AI + Claude)     │
             └─────────┬─────────┘
                        │ asyncpg
@@ -28,9 +28,9 @@ app, a native iOS app, and the FastAPI docs UI (non-prod only).
             └──────────────────┘        └────────────────┘
 ```
 
-The FastAPI process also serves the built frontend (`frontend/dist`) as static
-files behind a SPA catch-all route, so in production there's a single deployed
-service per environment, not separate frontend/backend hosts.
+The React SPA is a separate Render static site per environment. It rewrites
+`/api/*` to that environment's backend, so the browser talks to a single
+origin; the iOS app calls the backend URL directly.
 
 ## Backend (`backend/`)
 
@@ -168,24 +168,23 @@ XcodeGen source of truth; the `.xcodeproj` is generated and gitignored.
 
 ## Deployment topology
 
-- **GitHub** (`tascoma/personal-finance-ai`) is the source of truth. Push to
-  `main` deploys prod; push to `dev` deploys staging.
-- **Render** hosts two Docker web services in `oregon`, both built from the
-  same multi-stage `Dockerfile`:
-  - `personal-finance-ai` (prod, tracks `main`)
-  - `personal-finance-ai-stage` (staging, tracks `dev`)
-
-  Each service's `preDeployCommand` runs `alembic upgrade head` before the new
-  release takes traffic. `render.yaml` in the repo root declares a Render-
-  managed `pfa-db` Postgres instance, but the live services' `DATABASE_URL` is
-  set manually to point at Supabase instead (see below) — treat `render.yaml`
-  as a partially-stale blueprint, not the live config.
+- **GitHub** (`tascoma/personal-finance-ai`) is the source of truth. CI
+  (`.github/workflows/ci.yml`) runs on every pull request and push to `main`.
+- **Render** runs four services in `oregon`, declared in `render.yaml` as a
+  Blueprint with a Staging and a Production environment. No Docker:
+  - Backends use the native Python runtime with `rootDir: backend/`, built with
+    `uv sync` and started with a single uvicorn worker. `personal-finance-ai-stage`
+    (free) deploys from `main` once CI passes and runs migrations in its build
+    command; `personal-finance-ai` (starter) is deployed by hand and runs
+    migrations in its `preDeployCommand`.
+  - Frontends are static sites with `rootDir: frontend/` that rewrite `/api/*`
+    to their backend. Staging deploys after CI; production by hand.
 - **Supabase** is the actual database, accessed via `asyncpg`. Schema is
   owned entirely by Alembic — never edit tables through the Supabase UI.
   - **Prod** — persistent main branch project, used by the prod Render
     service.
-  - **Stage** — a persistent Supabase branch tied to git `dev`, used by the
-    staging Render service and local dev. Bootstrapped empty (no prod data
+  - **Stage** — a persistent Supabase branch, used by the staging Render
+    backend and local dev. Bootstrapped empty (no prod data
     carryover).
   - Both `DATABASE_URL`s are the transaction-pooler URI on port 6543.
 - **Anthropic** — Claude is the model behind every agent; requires

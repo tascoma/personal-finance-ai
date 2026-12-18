@@ -10,7 +10,7 @@ Template for building a React + FastAPI web app with a Pydantic-AI agent backend
 
 ## Skills
 
-Invoke these for step-by-step procedures. Each skill lives in `skills/<name>/SKILL.md`.
+Invoke these for step-by-step procedures. Each skill lives in `.claude/skills/<name>/SKILL.md`.
 
 | Skill | When to use |
 |---|---|
