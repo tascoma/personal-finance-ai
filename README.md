@@ -33,9 +33,10 @@ External services this app depends on:
 - **Render** — a native Python backend (no Docker) and a static frontend site per environment, all in `oregon`, declared in [`render.yaml`](render.yaml). See [Deployment](#deployment).
   - **Staging** — backend `personal-finance-ai-backend-stage` at https://personal-finance-ai-backend-stage.onrender.com, frontend `personal-finance-ai-frontend-stage`
   - **Production** — backend `personal-finance-ai-backend-prod` at https://personal-finance-ai-backend-prod.onrender.com, frontend `personal-finance-ai-frontend-prod`
-- **Supabase** — managed PostgreSQL accessed via `asyncpg`; schema managed by Alembic (not Supabase's UI). Two databases via Pro-plan branching:
-  - **Prod project** — the persistent main branch; the Render prod service and local `.env` connect here
-  - **Stage branch** — persistent; the Render staging backend connects here. Migrations reach it when `main` deploys to staging, and reach prod when that commit is released
+- **Supabase** — managed PostgreSQL accessed via `asyncpg`, and Storage for uploaded documents. Schema is managed by Alembic (not Supabase's UI). Two projects:
+  - **Staging project** (`aeuagjidcqhnestjlaxk`) — the Render staging backend's database and bucket. Local development uses its bucket too
+  - **Prod project** (`bupibumcqijqpsqisslg`) — the Render prod backend's database and bucket
+  - Local development and the tests run on local Postgres 18. Migrations reach staging when `main` deploys there, and prod when that commit is released
 - **Pydantic AI Gateway** — every agent under `app/agents/` calls Claude Haiku 5.5 through the gateway; requires `PYDANTIC_AI_GATEWAY_API_KEY`. The model is chosen in `app/agents/models.py`
 - **Pydantic Logfire** — traces of agent runs (steps, timing, tokens, cost) when `LOGFIRE_TOKEN` is set. Prompt and reply content is left out
 - **PyPI** (via `uv`) and the **npm registry** — package sources used at build time
@@ -79,9 +80,14 @@ Fill in `backend/.env`. Local development runs on local Postgres 18, which is th
 DATABASE_URL=postgresql://localhost:5432/finance
 PYDANTIC_AI_GATEWAY_API_KEY=your-gateway-key
 LOGFIRE_TOKEN=                       # optional; blank turns tracing off
+SUPABASE_URL=https://<staging-ref>.supabase.co   # uploads go to the staging bucket
+STORAGE_BUCKET=documents
+STORAGE_REGION=us-west-2
+STORAGE_ACCESS_KEY_ID=               # Supabase → Storage → S3 Connection
+STORAGE_SECRET_ACCESS_KEY=
 ```
 
-Staging and prod are separate Supabase projects; their `DATABASE_URL`s are set on Render.
+Check the storage keys with `uv run python -m scripts.check_storage`. Staging and prod are separate Supabase projects; their variables are set on Render.
 
 ### 3. Create the database
 
@@ -164,8 +170,9 @@ CI (`.github/workflows/ci.yml`) runs the same commands.
 | | Staging | Production |
 |---|---|---|
 | Deploys | Automatically, after CI passes on `main` | By hand |
-| Backend | `personal-finance-ai-stage` (free plan) | `personal-finance-ai` (starter plan) |
-| Database | Supabase `stage` branch | Supabase prod project |
+| Backend | `personal-finance-ai-backend-stage` (free plan) | `personal-finance-ai-backend-prod` (starter plan) |
+| Database | Supabase staging project | Supabase prod project |
+| File storage | Staging project's bucket | Prod project's bucket |
 
 Each environment has a native Python backend and a static frontend site. The static site serves the built React app and rewrites `/api/*` to its backend, so the browser stays on one origin. The iOS app calls the backend URLs directly.
 
@@ -313,10 +320,10 @@ personal-finance-ai/
 │   │   ├── schemas/             # Pydantic request/response schemas (auth, …)
 │   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation) + shared _base.py factory
 │   │   └── services/            # Business logic layer (auth, …)
-│   ├── scripts/                 # One-off operational/diagnostic scripts
+│   ├── scripts/                 # seed_accounts, check_storage, backfill_storage and other one-offs
 │   ├── tests/                   # pytest suite (Postgres finance_test)
 │   ├── logs/                    # Runtime logs (gitignored)
-│   ├── uploads/                 # Uploaded documents (gitignored)
+│   ├── uploads/                 # Old on-disk uploads, kept until the storage backfill (gitignored)
 │   ├── .env                     # Local secrets (gitignored)
 │   ├── .env.example             # Documents required env vars
 │   ├── pyproject.toml
