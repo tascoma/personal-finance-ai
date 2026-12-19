@@ -1,91 +1,170 @@
-services:
-  - type: web
-    name: personal-finance-ai
-    env: docker
-    plan: starter
-    branch: main
-    healthCheckPath: /health
-    preDeployCommand: cd backend && uv run alembic upgrade head
-    envVars:
-      - key: APP_ENV
-        value: production
-      - key: SECRET_KEY
-        generateValue: true
-      - key: DATABASE_URL
-        fromDatabase:
-          name: pfa-db
-          property: connectionString
-      - key: ANTHROPIC_API_KEY
-        sync: false
-      - key: ANTHROPIC_MODEL
-        value: claude-sonnet-4-6
-      - key: ALLOWED_ORIGINS
-        sync: false
-      # Literal names/addresses redacted from every LLM prompt. Regex rules in
-      # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
-      - key: PII_IDENTITY_TERMS
-        sync: false
-      - key: SCRUB_BEFORE_LLM
-        value: "true"
-      - key: LOG_LEVEL
-        value: INFO
-      # APNs (iOS push) — leave unset until Apple Developer credentials are
-      # provisioned; backend's notify_user() is a graceful no-op without them.
-      - key: APNS_AUTH_KEY_P8
-        sync: false
-      - key: APNS_KEY_ID
-        sync: false
-      - key: APNS_TEAM_ID
-        sync: false
-      - key: APNS_BUNDLE_ID
-        value: com.tascoma.personalfinanceai
-      - key: APNS_USE_SANDBOX
-        value: "false"
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+#
+# Render Blueprint for the four personal-finance-ai services. Automatic syncing should
+# stay off: changes here reach prod too, so review the plan in Render before applying it.
+#
+# The services were created by hand in Render on 2026-12-19 with these names. Settings
+# made here (routes, headers, health checks) must also be set in the dashboard until a
+# Blueprint is applied.
+#
+# `sync: false` means the value is entered in Render and never stored here.
 
-  - type: web
-    name: personal-finance-ai-stage
-    env: docker
-    plan: starter
-    branch: dev
-    healthCheckPath: /health
-    preDeployCommand: cd backend && uv run alembic upgrade head
-    envVars:
-      - key: APP_ENV
-        value: staging
-      - key: SECRET_KEY
-        generateValue: true
-      - key: DATABASE_URL
-        fromDatabase:
-          name: pfa-db
-          property: connectionString
-      - key: ANTHROPIC_API_KEY
-        sync: false
-      - key: ANTHROPIC_MODEL
-        value: claude-sonnet-4-6
-      - key: ALLOWED_ORIGINS
-        sync: false
-      # Literal names/addresses redacted from every LLM prompt. Regex rules in
-      # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
-      - key: PII_IDENTITY_TERMS
-        sync: false
-      - key: SCRUB_BEFORE_LLM
-        value: "true"
-      - key: LOG_LEVEL
-        value: INFO
-      # APNs (iOS push). Stage targets APNs sandbox so Debug/Staging iOS
-      # builds can deliver here.
-      - key: APNS_AUTH_KEY_P8
-        sync: false
-      - key: APNS_KEY_ID
-        sync: false
-      - key: APNS_TEAM_ID
-        sync: false
-      - key: APNS_BUNDLE_ID
-        value: com.tascoma.personalfinanceai
-      - key: APNS_USE_SANDBOX
-        value: "true"
+projects:
+  - name: personal-finance-ai
+    environments:
+      # ---------------------------------------------------------------- staging
+      # Every push to main deploys here once CI passes.
+      - name: Staging
+        services:
+          - type: web
+            name: personal-finance-ai-backend-stage
+            runtime: python
+            plan: free
+            region: oregon
+            branch: main
+            rootDir: backend/
+            autoDeployTrigger: checksPass
+            # The free plan has no pre-deploy command, so the build runs the migrations.
+            buildCommand: uv sync --frozen --no-dev && uv run --no-dev alembic upgrade head
+            # One worker: the slowapi rate limiter keeps its counters in process memory.
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+            healthCheckPath: /health
+            envVars:
+              - key: APP_ENV
+                value: staging
+              - key: SECRET_KEY
+                sync: false
+              - key: DATABASE_URL # Supabase `stage` branch, transaction pooler
+                sync: false
+              - key: PYDANTIC_AI_GATEWAY_API_KEY
+                sync: false
+              - key: LOGFIRE_TOKEN # leave blank to turn tracing off
+                sync: false
+              - key: ALLOWED_ORIGINS
+                sync: false
+              # Literal names/addresses redacted from every LLM prompt. Regex rules in
+              # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
+              - key: PII_IDENTITY_TERMS
+                sync: false
+              - key: SCRUB_BEFORE_LLM
+                value: "true"
+              - key: LOG_LEVEL
+                value: INFO
+              # APNs (iOS push). Staging targets the APNs sandbox so Debug/Staging iOS
+              # builds can deliver here.
+              - key: APNS_AUTH_KEY_P8
+                sync: false
+              - key: APNS_KEY_ID
+                sync: false
+              - key: APNS_TEAM_ID
+                sync: false
+              - key: APNS_BUNDLE_ID
+                value: com.tascoma.personalfinanceai
+              - key: APNS_USE_SANDBOX
+                value: "true"
 
-databases:
-  - name: pfa-db
-    plan: starter
-    postgresMajorVersion: "16"
+          - type: web
+            name: personal-finance-ai-frontend-stage
+            runtime: static
+            branch: main
+            rootDir: frontend/
+            autoDeployTrigger: checksPass
+            buildCommand: npm ci && npm run build
+            staticPublishPath: dist
+            # The backend's security headers no longer reach the UI, so the site sets them.
+            headers:
+              - path: /*
+                name: X-Content-Type-Options
+                value: nosniff
+              - path: /*
+                name: X-Frame-Options
+                value: DENY
+              - path: /*
+                name: Referrer-Policy
+                value: no-referrer
+            # Order matters: the first matching rule wins.
+            routes:
+              - type: rewrite
+                source: /api/*
+                destination: https://personal-finance-ai-backend-stage.onrender.com/api/*
+              - type: rewrite
+                source: /*
+                destination: /index.html
+
+      # ------------------------------------------------------------- production
+      # Released by hand: deploy the commit that was tested on staging.
+      - name: Production
+        services:
+          - type: web
+            name: personal-finance-ai-backend-prod
+            runtime: python
+            plan: starter
+            region: oregon
+            branch: main
+            rootDir: backend/
+            autoDeployTrigger: "off"
+            buildCommand: uv sync --frozen --no-dev
+            preDeployCommand: uv run --no-dev alembic upgrade head
+            # One worker: the slowapi rate limiter keeps its counters in process memory.
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+            healthCheckPath: /health
+            envVars:
+              - key: APP_ENV
+                value: production
+              - key: SECRET_KEY
+                sync: false
+              - key: DATABASE_URL # Supabase prod project, transaction pooler
+                sync: false
+              - key: PYDANTIC_AI_GATEWAY_API_KEY
+                sync: false
+              - key: LOGFIRE_TOKEN # leave blank to turn tracing off
+                sync: false
+              - key: ALLOWED_ORIGINS
+                sync: false
+              - key: PII_IDENTITY_TERMS
+                sync: false
+              - key: SCRUB_BEFORE_LLM
+                value: "true"
+              - key: LOG_LEVEL
+                value: INFO
+              # APNs (iOS push). notify_user() is a no-op until these are set.
+              - key: APNS_AUTH_KEY_P8
+                sync: false
+              - key: APNS_KEY_ID
+                sync: false
+              - key: APNS_TEAM_ID
+                sync: false
+              - key: APNS_BUNDLE_ID
+                value: com.tascoma.personalfinanceai
+              - key: APNS_USE_SANDBOX
+                value: "false"
+
+          - type: web
+            name: personal-finance-ai-frontend-prod
+            runtime: static
+            branch: main
+            rootDir: frontend/
+            autoDeployTrigger: "off"
+            buildCommand: npm ci && npm run build
+            staticPublishPath: dist
+            # The backend's security headers no longer reach the UI, so the site sets them.
+            headers:
+              - path: /*
+                name: X-Content-Type-Options
+                value: nosniff
+              - path: /*
+                name: X-Frame-Options
+                value: DENY
+              - path: /*
+                name: Referrer-Policy
+                value: no-referrer
+              - path: /*
+                name: Strict-Transport-Security
+                value: max-age=31536000; includeSubDomains
+            routes:
+              - type: rewrite
+                source: /api/*
+                destination: https://personal-finance-ai-backend-prod.onrender.com/api/*
+              - type: rewrite
+                source: /*
+                destination: /index.html

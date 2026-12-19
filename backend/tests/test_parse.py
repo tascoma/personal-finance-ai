@@ -16,6 +16,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.agents.models import AGENT_MODEL
 from app.agents.mortgage import ExtractedMortgage
 from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
 from app.agents.statement import ExtractedStatement, ExtractedTxn
@@ -365,7 +366,7 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
     assert by_desc["SUPERMERCADO"] == Decimal("-54.20")
     assert by_desc["NOMINA"] == Decimal("1200.00")
     # The agent resolved the layout, so the document records which model did it.
-    assert parsed.llm_model == settings.anthropic_model
+    assert parsed.llm_model == AGENT_MODEL
 
 
 async def test_xlsx_credit_card_signs_match(session_factory, xlsx_document):

@@ -19,6 +19,7 @@ from pathlib import Path
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.models import AGENT_MODEL
 from app.agents.mortgage import ExtractedMortgage, run_mortgage_extractor
 from app.agents.paystub import ExtractedPaystubs, PaystubLine, run_paystub_extractor
 from app.agents.statement import ExtractedStatement, ExtractedTxn, run_statement_extractor
@@ -288,7 +289,7 @@ async def _extract_transactions(
         text = await _pdf_text_for_llm(db, path, "paystub")
         extracted: ExtractedPaystubs = await run_paystub_extractor(text)
         prepared = await _prepare_paystub_lines(db, extracted, document.source_account_code)
-        return prepared, settings.anthropic_model
+        return prepared, AGENT_MODEL
 
     if doc_type == "mortgage_statement":
         if extension != ".pdf":
@@ -297,7 +298,7 @@ async def _extract_transactions(
         text = await _pdf_text_for_llm(db, path, "mortgage statement")
         extracted_mortgage: ExtractedMortgage = await run_mortgage_extractor(text)
         prepared = _prepare_mortgage_lines(extracted_mortgage, document.period_id)
-        return prepared, settings.anthropic_model
+        return prepared, AGENT_MODEL
 
     # All other types follow the statement shape regardless of upstream tag.
     # Rows are always decoded deterministically; the LLM is only consulted when the
@@ -307,14 +308,14 @@ async def _extract_transactions(
         rows = extract_csv_rows(path)
         txns, used_llm = await csv_to_transactions_async(rows)
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
-        return prepared, settings.anthropic_model if used_llm else None
+        return prepared, AGENT_MODEL if used_llm else None
 
     if extension == ".xlsx":
         logger.debug("Parsing XLSX statement: %s", path.name)
         rows_x = extract_xlsx_rows(path)
         txns, used_llm = await xlsx_to_transactions_async(rows_x)
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
-        return prepared, settings.anthropic_model if used_llm else None
+        return prepared, AGENT_MODEL if used_llm else None
 
     if extension == ".pdf":
         logger.debug("Extracting PDF statement via LLM: %s", path.name)
@@ -323,7 +324,7 @@ async def _extract_transactions(
         prepared = await _prepare_statement_txns(
             db, extracted_stmt.transactions, document.source_account_code
         )
-        return prepared, settings.anthropic_model
+        return prepared, AGENT_MODEL
 
     raise ParseError(f"Unsupported extension: {extension}")
 

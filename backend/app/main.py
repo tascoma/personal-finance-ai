@@ -1,21 +1,19 @@
-import os
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
-from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.agents.models import load_default_models
 from app.core.config import settings
 from app.core.logging import configure_logging, request_id_ctx
 from app.core.ratelimit import limiter
+from app.core.tracing import flush_tracing, setup_tracing
 from app.routes import (
     accounts as api_accounts,
 )
@@ -50,13 +48,17 @@ from app.routes import (
     transactions as api_transactions,
 )
 
+setup_tracing(settings)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging()
+    load_default_models()  # before any request: loading in a thread stalled on Render
     yield
     from app.databases import engine as _engine
     await _engine.dispose()
+    await flush_tracing(settings)
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -113,7 +115,7 @@ async def health_check() -> dict:
     return {"status": "ok"}
 
 
-# JSON API router — must be mounted before the SPA catch-all
+# JSON API router. The frontend is a separate Render static site that rewrites /api/* here.
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(api_auth.router)
 api_router.include_router(api_dashboard.router)
@@ -127,19 +129,6 @@ api_router.include_router(api_journal.router)
 api_router.include_router(api_reconciliation.router)
 api_router.include_router(api_search.router)
 app.include_router(api_router)
-
-# SPA catch-all: serve frontend/dist/index.html for any unmatched non-API path.
-# Must be registered last so it never shadows API routes.
-FRONTEND_DIST = str(Path(__file__).resolve().parents[2] / "frontend" / "dist")
-if os.path.isdir(FRONTEND_DIST):
-    app.mount("/assets", StaticFiles(directory=f"{FRONTEND_DIST}/assets"), name="frontend-assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
-    async def spa_fallback(full_path: str) -> FileResponse | Response:
-        if full_path.startswith("api/"):
-            return Response(status_code=404)
-        return FileResponse(f"{FRONTEND_DIST}/index.html")
-
 
 if __name__ == "__main__":
     import uvicorn

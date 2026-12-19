@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -11,7 +11,6 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 30
     database_url: str = "postgresql+asyncpg://user:pass@localhost:5432/finance"
-    anthropic_api_key: str = ""
     host: str = "127.0.0.1"
     port: int = 8000
 
@@ -29,15 +28,21 @@ class Settings(BaseSettings):
     # slowapi rate-string format. Tests set this very high to avoid cross-test flakiness.
     # Behind Render's proxy this is effectively a global cap on the single worker, so it's
     # set high enough that the one operator is never inconvenienced while still throttling
-    # brute force. Requires a single uvicorn worker (see Dockerfile) to count authoritatively.
+    # brute force. Requires a single uvicorn worker (see render.yaml) to count authoritatively.
     auth_rate_limit: str = "10/minute"
 
     # Equity account used as the offset when posting opening-balance uploads.
     # Defaults to 300102 "Prior Period Net Worth" from the seed Chart of Accounts.
     opening_balance_equity_account_code: int = 300102
 
-    # Claude model applied to all agents; override via env to switch versions.
-    anthropic_model: str = "claude-sonnet-4-6"
+    # Pydantic AI Gateway key, for the model in app/agents/models.py.
+    pydantic_ai_gateway_api_key: SecretStr | None = None
+    # Gateway routes for providers that use our own key (BYOK), as JSON: {"<provider>": "<route>"}.
+    # The provider is spelled as in app/agents/models.py. Any other uses the built-in one.
+    gateway_routes: dict[str, str] = {}
+
+    # Logfire write token. Traces of agent runs are sent only when this is set.
+    logfire_token: SecretStr | None = None
 
     # Database connection options
     db_pool_pre_ping: bool = True
@@ -58,7 +63,7 @@ class Settings(BaseSettings):
     pii_identity_terms: str = ""
 
     # Escape hatch. Set false only to diagnose an extraction regression caused by
-    # over-redaction — it sends raw statement text to Anthropic.
+    # over-redaction — it sends raw statement text to the model.
     scrub_before_llm: bool = True
 
     @property
@@ -79,7 +84,7 @@ class Settings(BaseSettings):
     # env is the sandbox, so this should be True for local dev too.
     apns_use_sandbox: bool = True
 
-    model_config = {"env_file": Path(__file__).resolve().parents[3] / ".env"}
+    model_config = {"env_file": Path(__file__).resolve().parents[2] / ".env"}
 
     @model_validator(mode="after")
     def _normalize_database_url(self) -> "Settings":
