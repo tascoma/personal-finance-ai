@@ -6,7 +6,7 @@ exercise the deterministic mapper end-to-end with real files.
 
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import openpyxl
@@ -25,7 +25,6 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
-from app.services import document as document_service
 from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services.file_readers import (
@@ -36,6 +35,10 @@ from app.services.file_readers import (
 )
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
+
+
+def _text(contents: str) -> bytes:
+    return contents.encode()
 
 
 @pytest_asyncio.fixture
@@ -127,20 +130,11 @@ async def open_period(session_factory):
     return period
 
 
-@pytest.fixture
-def upload_root(tmp_path, monkeypatch):
-    root = tmp_path / "uploads"
-    monkeypatch.setattr(document_service, "UPLOAD_ROOT", root)
-    return root
-
-
 @pytest_asyncio.fixture
-async def csv_document(session_factory, open_period, upload_root):
+async def csv_document(session_factory, open_period, store):
     """A bank-statement CSV document on disk with three rows."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True)
-    file_path = period_dir / "bank.csv"
-    file_path.write_text(
+    key = f"{open_period.period_id}/bank.csv"
+    store.files[key] = _text(
         "Date,Description,ChkRef,Amount,Balance\n"
         "1/2/26,COFFEE SHOP,,($5.00),$995.00\n"
         '1/3/26,DIRECT DEPOSIT,,"$2,000.00","$2,995.00"\n'
@@ -151,7 +145,7 @@ async def csv_document(session_factory, open_period, upload_root):
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -162,24 +156,24 @@ async def csv_document(session_factory, open_period, upload_root):
 
 
 @pytest_asyncio.fixture
-async def xlsx_document(session_factory, open_period, upload_root):
+async def xlsx_document(session_factory, open_period, store):
     """A credit-card XLSX document on disk with two rows."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "card.xlsx"
+    key = f"{open_period.period_id}/card.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["Date", "Transaction", "Name", "Memo", "Amount"])
     ws.append([date(2026, 1, 5), "DEBIT", "WALMART", "", -42.10])
     ws.append([date(2026, 1, 6), "CREDIT", "REFUND", "", 17.99])
-    wb.save(file_path)
+    buf = BytesIO()
+    wb.save(buf)
+    store.files[key] = buf.getvalue()
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="credit_card",
             file_name="card.xlsx",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=200101,
             parse_status="pending",
         )
@@ -190,19 +184,17 @@ async def xlsx_document(session_factory, open_period, upload_root):
 
 
 @pytest_asyncio.fixture
-async def paystub_document(session_factory, open_period, upload_root):
+async def paystub_document(session_factory, open_period, store):
     """A paystub PDF document. The PDF text extractor is monkeypatched."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "paystub.pdf"
-    file_path.write_bytes(b"%PDF-1.4 placeholder")
+    key = f"{open_period.period_id}/paystub.pdf"
+    store.files[key] = (b"%PDF-1.4 placeholder")
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="paystub",
             file_name="paystub.pdf",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=None,
             parse_status="pending",
         )
@@ -213,19 +205,17 @@ async def paystub_document(session_factory, open_period, upload_root):
 
 
 @pytest_asyncio.fixture
-async def statement_pdf_document(session_factory, open_period, upload_root):
+async def statement_pdf_document(session_factory, open_period, store):
     """A bank-statement PDF document. The PDF text extractor is monkeypatched."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "statement.pdf"
-    file_path.write_bytes(b"%PDF-1.4 placeholder")
+    key = f"{open_period.period_id}/statement.pdf"
+    store.files[key] = (b"%PDF-1.4 placeholder")
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="statement.pdf",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -274,13 +264,11 @@ async def test_csv_statement_parses_rows(session_factory, csv_document):
 
 
 @pytest_asyncio.fixture
-async def new_format_csv_document(session_factory, open_period, upload_root):
+async def new_format_csv_document(session_factory, open_period, store):
     """The bank's current export: Debit/Credit split, an account-number column,
     a Status column, and a pending row that must not be posted."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "AccountHistory.csv"
-    file_path.write_text(
+    key = f"{open_period.period_id}/AccountHistory.csv"
+    store.files[key] = _text(
         "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance\n"
         '"2122902212",7/30/2026,,"WAL-MART ASSOCS. PAYROLL XXXXXX3311",,2541.90,Posted,\n'
         '"2122902212",7/28/2026,,"XX3178 MT DDA DEBIT VENMO  Zach John New York NY",160.00,,Posted,\n'
@@ -291,7 +279,7 @@ async def new_format_csv_document(session_factory, open_period, upload_root):
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="AccountHistory.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -323,7 +311,7 @@ async def test_new_bank_format_parses_split_debit_credit(
 
 
 async def test_unknown_layout_falls_back_to_the_schema_mapper(
-    session_factory, open_period, upload_root, monkeypatch
+    session_factory, open_period, store, monkeypatch
 ):
     from app.agents.statement import ResolvedColumns
     from app.services import statement_mapper
@@ -338,10 +326,8 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
 
     monkeypatch.setattr(statement_mapper, "run_schema_mapper", fake_schema_mapper)
 
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "foreign.csv"
-    file_path.write_text(
+    key = f"{open_period.period_id}/foreign.csv"
+    store.files[key] = _text(
         "Fecha,Concepto,Cargo,Abono\n"
         "2026-03-01,SUPERMERCADO,54.20,\n"
         "2026-03-02,NOMINA,,1200.00\n"
@@ -351,7 +337,7 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="foreign.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -390,7 +376,7 @@ async def test_xlsx_credit_card_signs_match(session_factory, xlsx_document):
 async def test_paystub_maps_known_labels_and_flags_unknown(
     session_factory, paystub_document, monkeypatch
 ):
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda path: "stub paystub text")
+    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub paystub text")
     monkeypatch.setattr(
         "app.services.parse.run_paystub_extractor",
         AsyncMock(return_value=ExtractedPaystubs(
@@ -433,7 +419,7 @@ async def test_paystub_maps_known_labels_and_flags_unknown(
 async def test_paystub_with_two_periods_extracts_all_lines(
     session_factory, paystub_document, monkeypatch
 ):
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda path: "stub two-period paystub text")
+    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub two-period paystub text")
     monkeypatch.setattr(
         "app.services.parse.run_paystub_extractor",
         AsyncMock(return_value=ExtractedPaystubs(
@@ -479,7 +465,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
     """The full-raw-text path: whatever pdfplumber returns becomes the prompt."""
     monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda path: RAW_STATEMENT_TEXT + "ANTHONY SCOMA\n"
+        parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT + "ANTHONY SCOMA\n"
     )
     extractor = AsyncMock(return_value=ExtractedStatement(
         transactions=[
@@ -519,7 +505,7 @@ async def test_chart_of_accounts_names_survive_the_scrub(
     monkeypatch.setattr(
         parse_service,
         "extract_pdf_text",
-        lambda path: "Checking 1234 N MAIN ST\nAccountNumber 1234567890\n",
+        lambda data, name: "Checking 1234 N MAIN ST\nAccountNumber 1234567890\n",
     )
     extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
     monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)
@@ -536,7 +522,7 @@ async def test_scrub_before_llm_false_sends_raw_text(
     session_factory, statement_pdf_document, monkeypatch
 ):
     monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda path: RAW_STATEMENT_TEXT)
+    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT)
     extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
     monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)
 
@@ -548,7 +534,7 @@ async def test_scrub_before_llm_false_sends_raw_text(
 
 async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, monkeypatch):
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda path: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"
+        parse_service, "extract_pdf_text", lambda data, name: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"
     )
     extractor = AsyncMock(return_value=ExtractedPaystubs(paystubs=[]))
     monkeypatch.setattr("app.services.parse.run_paystub_extractor", extractor)
@@ -582,22 +568,21 @@ async def test_reparse_replaces_prior_rows(session_factory, csv_document):
 
 
 async def test_duplicate_documents_flagged_on_second_pass(
-    session_factory, csv_document, open_period, upload_root
+    session_factory, csv_document, open_period, store
 ):
     async with session_factory() as session:
         await parse_service.parse_document(session, csv_document.document_id)
 
     # Upload the same CSV under a different document.
-    period_dir = upload_root / str(open_period.period_id)
-    file_path = period_dir / "bank-copy.csv"
-    file_path.write_text(Path(csv_document.file_path).read_text())
+    key = f"{open_period.period_id}/bank-copy.csv"
+    store.files[key] = store.files[csv_document.storage_key]
 
     async with session_factory() as session:
         dup = Document(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="bank-copy.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -617,20 +602,18 @@ async def test_duplicate_documents_flagged_on_second_pass(
 
 
 async def test_parse_refuses_unknown_doc_type(
-    session_factory, open_period, upload_root
+    session_factory, open_period, store
 ):
     """An 'unknown' doc_type must not silently fall through to the statement extractor."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "mystery.pdf"
-    file_path.write_bytes(b"%PDF-1.4 placeholder")
+    key = f"{open_period.period_id}/mystery.pdf"
+    store.files[key] = (b"%PDF-1.4 placeholder")
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="unknown",
             file_name="mystery.pdf",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=None,
             parse_status="pending",
         )
@@ -660,18 +643,17 @@ async def test_parse_blocked_when_period_not_open(
 
 
 async def test_parse_period_continues_past_failures(
-    session_factory, csv_document, open_period, upload_root
+    session_factory, csv_document, open_period, store
 ):
-    period_dir = upload_root / str(open_period.period_id)
-    bad_path = period_dir / "broken.csv"
-    bad_path.write_text("not,a,real,statement\nfoo,bar,baz,qux\n")
+    key = f"{open_period.period_id}/broken.csv"
+    store.files[key] = _text("not,a,real,statement\nfoo,bar,baz,qux\n")
 
     async with session_factory() as session:
         bad = Document(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="broken.csv",
-            file_path=str(bad_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -729,19 +711,17 @@ async def test_parse_route_blocked_for_non_open_period(
 
 
 @pytest_asyncio.fixture
-async def mortgage_document(session_factory, open_period, upload_root):
+async def mortgage_document(session_factory, open_period, store):
     """A mortgage statement PDF document. The PDF text extractor is monkeypatched."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "mortgage.pdf"
-    file_path.write_bytes(b"%PDF-1.4 placeholder")
+    key = f"{open_period.period_id}/mortgage.pdf"
+    store.files[key] = (b"%PDF-1.4 placeholder")
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="mortgage_statement",
             file_name="mortgage.pdf",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -756,7 +736,7 @@ async def test_mortgage_statement_monthly_payment(
 ):
     """Regular monthly statement: principal, interest, and an escrow deposit."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda path: "stub mortgage text"
+        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     monkeypatch.setattr(
         "app.services.parse.run_mortgage_extractor",
@@ -796,7 +776,7 @@ async def test_mortgage_escrow_disbursement(
 ):
     """Escrow analysis statement: all five components present."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda path: "stub mortgage text"
+        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     monkeypatch.setattr(
         "app.services.parse.run_mortgage_extractor",
@@ -827,7 +807,7 @@ async def test_mortgage_statement_omits_zero_components(
 ):
     """Components with zero amount are skipped (e.g. no escrow on some loans)."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda path: "stub mortgage text"
+        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     monkeypatch.setattr(
         "app.services.parse.run_mortgage_extractor",
@@ -851,19 +831,17 @@ async def test_mortgage_statement_omits_zero_components(
 
 
 async def test_mortgage_must_be_pdf(
-    session_factory, open_period, upload_root, monkeypatch
+    session_factory, open_period, store, monkeypatch
 ):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "mortgage.csv"
-    file_path.write_text("not,a,pdf\n")
+    key = f"{open_period.period_id}/mortgage.csv"
+    store.files[key] = _text("not,a,pdf\n")
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="mortgage_statement",
             file_name="mortgage.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -879,23 +857,21 @@ async def test_mortgage_must_be_pdf(
 # ── opening-balance tests ────────────────────────────────────────────────────
 
 
-def _write_opening_balances_xlsx(path: Path, rows: list[tuple[int, float]]) -> None:
+def _opening_balances_xlsx(rows: list[tuple[int, float]]) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["account_code", "balance"])
     for code, bal in rows:
         ws.append([code, bal])
-    wb.save(path)
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 @pytest_asyncio.fixture
-async def opening_balances_document(session_factory, open_period, upload_root):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "opening.xlsx"
-    _write_opening_balances_xlsx(
-        file_path,
-        [
+async def opening_balances_document(session_factory, open_period, store):
+    key = f"{open_period.period_id}/opening.xlsx"
+    store.files[key] = _opening_balances_xlsx([
             (100101, 5200.00),    # Checking — Asset, debit-normal, positive
             (110102, 18000.00),   # ASPP — Asset
             (200101, -1400.00),   # Mastercard — Liability, credit-normal, negative
@@ -907,7 +883,7 @@ async def opening_balances_document(session_factory, open_period, upload_root):
             period_id=open_period.period_id,
             document_type="opening_balances",
             file_name="opening.xlsx",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=None,
             parse_status="pending",
         )
@@ -958,20 +934,18 @@ async def test_opening_balances_creates_balanced_journal_entry(
 
 
 async def test_opening_balances_rejects_wrong_sign(
-    session_factory, open_period, upload_root
+    session_factory, open_period, store
 ):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "bad-signs.xlsx"
+    key = f"{open_period.period_id}/bad-signs.xlsx"
     # Liability given as a positive number — should be negative.
-    _write_opening_balances_xlsx(file_path, [(200101, 1500.00)])
+    store.files[key] = _opening_balances_xlsx([(200101, 1500.00)])
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="opening_balances",
             file_name="bad-signs.xlsx",
-            file_path=str(file_path),
+            storage_key=key,
             parse_status="pending",
         )
         session.add(doc)
@@ -984,14 +958,10 @@ async def test_opening_balances_rejects_wrong_sign(
 
 
 async def test_opening_balances_skips_zero_rows(
-    session_factory, open_period, upload_root
+    session_factory, open_period, store
 ):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "zeros.xlsx"
-    _write_opening_balances_xlsx(
-        file_path,
-        [
+    key = f"{open_period.period_id}/zeros.xlsx"
+    store.files[key] = _opening_balances_xlsx([
             (100101, 1000.00),
             (110102, 0),  # skip
             (200101, -500.00),
@@ -1003,7 +973,7 @@ async def test_opening_balances_skips_zero_rows(
             period_id=open_period.period_id,
             document_type="opening_balances",
             file_name="zeros.xlsx",
-            file_path=str(file_path),
+            storage_key=key,
             parse_status="pending",
         )
         session.add(doc)
@@ -1019,42 +989,72 @@ async def test_opening_balances_skips_zero_rows(
 # ── file readers: encoding + error-message hygiene ───────────────────────────
 
 
-def test_cp1252_csv_is_read_rather_than_rejected(tmp_path):
+def test_cp1252_csv_is_read_rather_than_rejected():
     # Banks still ship Windows-encoded exports; the 0x92 curly apostrophe in
     # "MCDONALD'S" is not valid UTF-8 and used to fail the whole document.
-    path = tmp_path / "windows.csv"
-    path.write_bytes(
-        b"Date,Description,Amount\n1/2/26,MCDONALD\x92S CAF\xc9,-5.00\n"
-    )
-    rows = extract_csv_rows(path)
+    data = b"Date,Description,Amount\n1/2/26,MCDONALD\x92S CAF\xc9,-5.00\n"
+    rows = extract_csv_rows(data, "windows.csv")
     assert rows[0]["Description"] == "MCDONALD’S CAFÉ"
 
 
-def test_utf8_csv_still_wins_over_the_cp1252_fallback(tmp_path):
-    path = tmp_path / "utf8.csv"
-    path.write_text("Date,Description,Amount\n1/2/26,CAFÉ MØLLER,-5.00\n", encoding="utf-8")
-    assert extract_csv_rows(path)[0]["Description"] == "CAFÉ MØLLER"
+def test_utf8_csv_still_wins_over_the_cp1252_fallback():
+    data = "Date,Description,Amount\n1/2/26,CAFÉ MØLLER,-5.00\n".encode()
+    assert extract_csv_rows(data, "utf8.csv")[0]["Description"] == "CAFÉ MØLLER"
 
 
 @pytest.mark.parametrize(
     "name,contents",
     [
-        ("Tony Scoma Statement 1234567890.csv", ""),
-        ("Tony Scoma Statement 1234567890.pdf", "not a pdf"),
-        ("Tony Scoma Statement 1234567890.xlsx", "not a workbook"),
+        ("statement.csv", b""),
+        ("statement.pdf", b"not a pdf"),
+        ("statement.xlsx", b"not a workbook"),
     ],
 )
-def test_read_errors_never_quote_the_upload_path(tmp_path, name, contents):
-    # The message reaches the orchestrator prompt via the digest peek, and the
-    # upload path carries the period UUID as well as the file name.
-    path = tmp_path / name
-    path.write_text(contents)
+def test_read_errors_name_the_file(name, contents):
+    # The message reaches the orchestrator prompt via the digest peek; it may
+    # carry the file name (which the digest scrubs). The readers are not given
+    # the storage key, so the period UUID cannot appear.
     reader = {
         ".csv": extract_csv_rows,
         ".pdf": extract_pdf_text,
         ".xlsx": extract_xlsx_rows,
-    }[path.suffix]
+    }[name[name.rindex("."):]]
 
     with pytest.raises(ParseError) as exc:
-        reader(path)
-    assert str(tmp_path) not in str(exc.value)
+        reader(contents, name)
+    assert name in str(exc.value)
+
+
+# ── missing stored file ──────────────────────────────────────────────────────
+
+
+async def test_parse_fails_when_document_has_no_storage_key(session_factory, open_period):
+    async with session_factory() as session:
+        doc = Document(
+            period_id=open_period.period_id,
+            document_type="bank_statement",
+            file_name="gone.csv",
+            source_account_code=100101,
+            parse_status="pending",
+        )
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+
+    async with session_factory() as session:
+        with pytest.raises(ParseError, match="gone.csv is missing"):
+            await parse_service.parse_document(session, doc.document_id)
+        refreshed = await session.get(Document, doc.document_id)
+        assert refreshed.parse_status == "failed"
+
+
+async def test_parse_fails_when_file_is_missing_from_store(
+    session_factory, csv_document, store
+):
+    store.files.clear()
+
+    async with session_factory() as session:
+        with pytest.raises(ParseError, match="bank.csv is missing"):
+            await parse_service.parse_document(session, csv_document.document_id)
+        refreshed = await session.get(Document, csv_document.document_id)
+        assert refreshed.parse_status == "failed"

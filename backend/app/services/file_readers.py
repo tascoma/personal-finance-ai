@@ -1,6 +1,7 @@
 """Pure-Python file readers for documents in the Parse phase.
 
-These functions turn a file on disk into structured Python data. They never
+These functions turn a file's bytes into structured Python data. `name` is the
+file name, used only in error messages. They never
 call the LLM and never touch the database. The orchestrator in
 `app.services.parse` decides whether the result goes to a deterministic mapper
 or to an extractor agent.
@@ -8,7 +9,7 @@ or to an extractor agent.
 
 import csv as _csv
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
+from io import BytesIO, StringIO
 from typing import Any
 
 import openpyxl
@@ -19,31 +20,31 @@ class ParseError(Exception):
     """Raised when a file is corrupt, empty, or in an unrecognized shape."""
 
 
-def extract_pdf_text(path: Path) -> str:
+def extract_pdf_text(data: bytes, name: str) -> str:
     """Return all page text joined by blank lines. Empty PDFs raise ParseError."""
     try:
-        with pdfplumber.open(path) as pdf:
+        with pdfplumber.open(BytesIO(data)) as pdf:
             pages = [page.extract_text() or "" for page in pdf.pages]
     except Exception as exc:
-        raise ParseError(f"Could not open PDF {path.name}: {exc}") from exc
+        raise ParseError(f"Could not open PDF {name}: {exc}") from exc
 
     text = "\n\n".join(pages).strip()
     if not text:
-        raise ParseError(f"PDF {path.name} contains no extractable text")
+        raise ParseError(f"PDF {name} contains no extractable text")
     return text
 
 
-def extract_xlsx_rows(path: Path) -> list[list[Any]]:
+def extract_xlsx_rows(data: bytes, name: str) -> list[list[Any]]:
     """Return rows from the first sheet, skipping fully-empty rows."""
     try:
-        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        wb = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=True)
     except Exception as exc:
-        raise ParseError(f"Could not open XLSX {path.name}: {exc}") from exc
+        raise ParseError(f"Could not open XLSX {name}: {exc}") from exc
 
     try:
         sheet = wb.active
         if sheet is None:
-            raise ParseError(f"XLSX {path.name} has no active sheet")
+            raise ParseError(f"XLSX {name} has no active sheet")
         rows: list[list[Any]] = []
         for raw in sheet.iter_rows(values_only=True):
             if any(cell is not None and str(cell).strip() != "" for cell in raw):
@@ -52,11 +53,11 @@ def extract_xlsx_rows(path: Path) -> list[list[Any]]:
         wb.close()
 
     if not rows:
-        raise ParseError(f"XLSX {path.name} is empty")
+        raise ParseError(f"XLSX {name} is empty")
     return rows
 
 
-def extract_csv_rows(path: Path) -> list[dict[str, str]]:
+def extract_csv_rows(data: bytes, name: str) -> list[dict[str, str]]:
     """Return rows from a CSV file as a list of dicts keyed by header.
 
     Banks still ship Windows-encoded exports, so a UTF-8 failure retries as cp1252
@@ -65,10 +66,10 @@ def extract_csv_rows(path: Path) -> list[dict[str, str]]:
     """
     for encoding in ("utf-8-sig", "cp1252"):
         try:
-            with path.open("r", newline="", encoding=encoding) as fh:
+            with StringIO(data.decode(encoding), newline="") as fh:
                 reader = _csv.DictReader(fh)
                 if not reader.fieldnames:
-                    raise ParseError(f"CSV {path.name} has no header row")
+                    raise ParseError(f"CSV {name} has no header row")
                 # DictReader puts extra trailing columns under the None key as a list;
                 # drop those — we only want named columns with scalar string values.
                 rows = [
@@ -79,16 +80,16 @@ def extract_csv_rows(path: Path) -> list[dict[str, str]]:
             break
         except UnicodeDecodeError as exc:
             if encoding == "cp1252":
-                raise ParseError(f"CSV {path.name} could not be decoded: {exc}") from exc
+                raise ParseError(f"CSV {name} could not be decoded: {exc}") from exc
         except _csv.Error as exc:
-            raise ParseError(f"CSV {path.name} is malformed: {exc}") from exc
+            raise ParseError(f"CSV {name} is malformed: {exc}") from exc
 
     if not rows:
-        raise ParseError(f"CSV {path.name} contains no data rows")
+        raise ParseError(f"CSV {name} contains no data rows")
     return rows
 
 
-def read_opening_balances_xlsx(path: Path) -> list[tuple[int, Decimal]]:
+def read_opening_balances_xlsx(data: bytes, name: str) -> list[tuple[int, Decimal]]:
     """Return (account_code, balance) pairs from an opening-balances workbook.
 
     Format: first sheet, header row in row 1 with columns named ``account_code``
@@ -96,14 +97,14 @@ def read_opening_balances_xlsx(path: Path) -> list[tuple[int, Decimal]]:
     Extra columns are ignored; rows with a blank account_code are skipped.
     Sign convention is the caller's job — this reader stays purely structural.
     """
-    rows = extract_xlsx_rows(path)
+    rows = extract_xlsx_rows(data, name)
     header = [str(c or "").strip().lower() for c in rows[0]]
     try:
         code_idx = header.index("account_code")
         bal_idx = header.index("balance")
     except ValueError as exc:
         raise ParseError(
-            f"Opening-balances XLSX {path.name} must have columns "
+            f"Opening-balances XLSX {name} must have columns "
             "'account_code' and 'balance' in row 1"
         ) from exc
 
@@ -129,5 +130,5 @@ def read_opening_balances_xlsx(path: Path) -> list[tuple[int, Decimal]]:
         out.append((code, amount))
 
     if not out:
-        raise ParseError(f"Opening-balances XLSX {path.name} has no balance rows")
+        raise ParseError(f"Opening-balances XLSX {name} has no balance rows")
     return out

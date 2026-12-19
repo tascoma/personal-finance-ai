@@ -71,7 +71,6 @@ async def _make_doc(session_factory, period_id, doc_type="bank_statement", sourc
             period_id=period_id,
             document_type=doc_type,
             file_name="test.csv",
-            file_path="/tmp/test.csv",
             source_account_code=source_code,
             parse_status="complete",
         )
@@ -304,7 +303,6 @@ async def test_post_entry_balance_is_verified():
         period_id=uuid.uuid4(),
         document_type="paystub",
         file_name="p.pdf",
-        file_path="/tmp/p.pdf",
         source_account_code=100101,
         parse_status="complete",
     )

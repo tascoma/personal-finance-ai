@@ -54,8 +54,37 @@ from app.dependencies.db import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
 from app.models.user import User  # noqa: E402
+from app.services import storage  # noqa: E402
 
 SessionFactory = async_sessionmaker[AsyncSession]
+
+
+class FakeStore:
+    """The documents bucket, in memory. `files` maps storage key to bytes."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    async def write(self, key: str, data: bytes, content_type: str | None = None) -> None:
+        self.files[key] = data
+
+    async def read(self, key: str) -> bytes:
+        try:
+            return self.files[key]
+        except KeyError:
+            raise FileNotFoundError(key) from None
+
+    async def remove(self, key: str) -> None:
+        self.files.pop(key, None)
+
+
+@pytest.fixture(autouse=True)
+def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
+    """Never touch the real bucket in tests. Put a document's file in with
+    `store.files[key] = data` and set the document's `storage_key` to `key`."""
+    fake = FakeStore()
+    monkeypatch.setattr(storage, "get_store", lambda: fake)
+    return fake
 
 
 def make_test_user() -> User:

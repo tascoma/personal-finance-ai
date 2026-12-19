@@ -80,7 +80,7 @@ export interface Document {
   period_id: string
   document_type: string
   file_name: string
-  file_path: string
+  storage_key: string | null
   source_account_code: number | null
   parse_status: string
   parsed_at: string | null

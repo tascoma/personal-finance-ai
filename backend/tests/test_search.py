@@ -29,7 +29,7 @@ async def seeded(session_factory):
         doc = Document(
             document_id=uuid.uuid4(), period_id=period.period_id,
             document_type="bank_statement", file_name="chase-jan.csv",
-            file_path="/tmp/chase-jan.csv", parse_status="complete",
+            parse_status="complete",
         )
         session.add(doc)
         await session.flush()

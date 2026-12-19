@@ -48,6 +48,7 @@ from app.routes import (
 from app.routes import (
     transactions as api_transactions,
 )
+from app.services.storage import client as storage_client
 
 settings = get_settings()
 setup_tracing(settings)
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging()
     load_default_models()  # before any request: loading in a thread stalled on Render
     yield
+    await storage_client.aclose()
     await engine.dispose()
     await flush_tracing(settings)
 

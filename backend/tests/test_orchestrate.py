@@ -8,6 +8,7 @@ needed so tests run without network or real Anthropic calls.
 import uuid
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import openpyxl
@@ -24,7 +25,6 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
-from app.services import document as document_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
 
@@ -68,29 +68,20 @@ async def open_period(session_factory):
     return period
 
 
-@pytest.fixture
-def upload_root(tmp_path, monkeypatch):
-    root = tmp_path / "uploads"
-    monkeypatch.setattr(document_service, "UPLOAD_ROOT", root)
-    return root
-
-
 @pytest_asyncio.fixture
-async def csv_bank_doc(session_factory, open_period, upload_root):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True)
-    file_path = period_dir / "bank.csv"
-    file_path.write_text(
-        "Date,Description,ChkRef,Amount,Balance\n"
-        "1/2/26,COFFEE SHOP,,($5.00),$995.00\n"
-        '1/3/26,DIRECT DEPOSIT,,"$2,000.00","$2,995.00"\n',
+async def csv_bank_doc(session_factory, open_period, store):
+    key = f"{open_period.period_id}/bank.csv"
+    store.files[key] = (
+        b"Date,Description,ChkRef,Amount,Balance\n"
+        b"1/2/26,COFFEE SHOP,,($5.00),$995.00\n"
+        b'1/3/26,DIRECT DEPOSIT,,"$2,000.00","$2,995.00"\n'
     )
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -101,22 +92,22 @@ async def csv_bank_doc(session_factory, open_period, upload_root):
 
 
 @pytest_asyncio.fixture
-async def xlsx_card_doc(session_factory, open_period, upload_root):
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "card.xlsx"
+async def xlsx_card_doc(session_factory, open_period, store):
+    key = f"{open_period.period_id}/card.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["Date", "Transaction", "Name", "Memo", "Amount"])
     ws.append([date(2026, 1, 5), "DEBIT", "WALMART", "", -42.10])
-    wb.save(file_path)
+    buf = BytesIO()
+    wb.save(buf)
+    store.files[key] = buf.getvalue()
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="credit_card",
             file_name="card.xlsx",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=200101,
             parse_status="pending",
         )
@@ -127,21 +118,19 @@ async def xlsx_card_doc(session_factory, open_period, upload_root):
 
 
 @pytest_asyncio.fixture
-async def mislabeled_csv_doc(session_factory, open_period, upload_root):
+async def mislabeled_csv_doc(session_factory, open_period, store):
     """A CSV uploaded with the wrong declared type (credit_card) — actually a bank statement."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "mislabeled.csv"
-    file_path.write_text(
-        "Date,Description,ChkRef,Amount,Balance\n"
-        "1/4/26,RENT CHECK,,($1500.00),$1000.00\n",
+    key = f"{open_period.period_id}/mislabeled.csv"
+    store.files[key] = (
+        b"Date,Description,ChkRef,Amount,Balance\n"
+        b"1/4/26,RENT CHECK,,($1500.00),$1000.00\n"
     )
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="credit_card",  # WRONG — orchestrator should correct this
             file_name="mislabeled.csv",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -236,21 +225,19 @@ async def test_orchestrate_corrects_wrong_document_type(
 
 
 async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
-    session_factory, open_period, upload_root, monkeypatch
+    session_factory, open_period, store, monkeypatch
 ):
     """When the plan has only non-classifiable documents (e.g. paystub), the
     classifier should NOT be invoked."""
-    period_dir = upload_root / str(open_period.period_id)
-    period_dir.mkdir(parents=True, exist_ok=True)
-    file_path = period_dir / "paystub.pdf"
-    file_path.write_bytes(b"%PDF-1.4 placeholder")
+    key = f"{open_period.period_id}/paystub.pdf"
+    store.files[key] = b"%PDF-1.4 placeholder"
 
     async with session_factory() as session:
         doc = Document(
             period_id=open_period.period_id,
             document_type="paystub",
             file_name="paystub.pdf",
-            file_path=str(file_path),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -260,7 +247,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
 
     monkeypatch.setattr(
         "app.services.orchestrate.extract_pdf_text",
-        lambda path: "stub paystub text",
+        lambda data, name: "stub paystub text",
     )
     monkeypatch.setattr(
         "app.services.orchestrate.run_orchestrator",
@@ -280,7 +267,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
     # Also stub the paystub extractor — parse path will try to run it.
     from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
     monkeypatch.setattr(
-        "app.services.parse.extract_pdf_text", lambda path: "stub paystub text"
+        "app.services.parse.extract_pdf_text", lambda data, name: "stub paystub text"
     )
     monkeypatch.setattr(
         "app.services.parse.run_paystub_extractor",
@@ -303,20 +290,19 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
 
 
 async def test_orchestrate_one_failure_does_not_block_others(
-    session_factory, csv_bank_doc, open_period, upload_root, monkeypatch
+    session_factory, csv_bank_doc, open_period, store, monkeypatch
 ):
     """A document the orchestrator routes to an unsupported shape (here: paystub
     with a .csv extension) should fail per-doc without stopping the rest."""
-    period_dir = upload_root / str(open_period.period_id)
-    bad_file = period_dir / "bad.csv"
-    bad_file.write_text("garbage,here\nfoo,bar\n")
+    key = f"{open_period.period_id}/bad.csv"
+    store.files[key] = b"garbage,here\nfoo,bar\n"
 
     async with session_factory() as session:
         bad = Document(
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="bad.csv",
-            file_path=str(bad_file),
+            storage_key=key,
             source_account_code=100101,
             parse_status="pending",
         )
@@ -409,26 +395,26 @@ async def test_orchestrate_no_pending_documents_is_noop(
 #
 # The 2500-char peek is the highest-PII payload in the pipeline: the top of a
 # statement is exactly where the holder's name, address, and full account number
-# sit. These tests need no DB — `_build_digest` only reads the file from disk.
+# sit. These tests need no DB — `_build_digest` only reads the file from the store.
 
 
-def _digest_for(tmp_path, name: str, contents: str, keep_terms=()):
-    path = tmp_path / name
-    path.write_text(contents)
+async def _digest_for(store, name: str, contents: str, keep_terms=()):
+    key = f"{uuid.uuid4()}/{name}"
+    store.files[key] = contents.encode()
     doc = Document(
         document_id=uuid.uuid4(),
         period_id=uuid.uuid4(),
         document_type="unknown",
         file_name=name,
-        file_path=str(path),
+        storage_key=key,
         parse_status="pending",
     )
-    return orchestrate_service._build_digest(doc, keep_terms)
+    return await orchestrate_service._build_digest(doc, keep_terms)
 
 
-def test_csv_digest_peek_is_scrubbed(tmp_path):
-    digest = _digest_for(
-        tmp_path,
+async def test_csv_digest_peek_is_scrubbed(store):
+    digest = await _digest_for(
+        store,
         "bank.csv",
         "Date,Description,ChkRef,Amount\n"
         "1/2/26,COFFEE SHOP 88293847192830429,,($5.00)\n",
@@ -440,9 +426,9 @@ def test_csv_digest_peek_is_scrubbed(tmp_path):
     assert "($5.00)" in digest.content_peek
 
 
-def test_csv_digest_keeps_institution_name_via_keep_terms(tmp_path):
-    digest = _digest_for(
-        tmp_path,
+async def test_csv_digest_keeps_institution_name_via_keep_terms(store):
+    digest = await _digest_for(
+        store,
         "bank.csv",
         "Date,Description,Amount\n1/2/26,Bank OZK Checking transfer,($5.00)\n",
         keep_terms=["Bank OZK Checking"],
@@ -450,20 +436,20 @@ def test_csv_digest_keeps_institution_name_via_keep_terms(tmp_path):
     assert "Bank OZK Checking" in digest.content_peek
 
 
-def test_digest_file_name_is_scrubbed_but_keeps_its_last4(tmp_path, monkeypatch):
+async def test_digest_file_name_is_scrubbed_but_keeps_its_last4(store, monkeypatch):
     monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
-    digest = _digest_for(
-        tmp_path, "Anthony Scoma Credit Card - 6120.csv", "Date,Description,Amount\n1/2/26,X,1\n"
+    digest = await _digest_for(
+        store, "Anthony Scoma Credit Card - 6120.csv", "Date,Description,Amount\n1/2/26,X,1\n"
     )
     assert "Anthony Scoma" not in digest.file_name
     # "6120" is the account last-4 the orchestrator matches on.
     assert "6120" in digest.file_name
 
 
-def test_digest_is_not_scrubbed_when_the_flag_is_off(tmp_path, monkeypatch):
+async def test_digest_is_not_scrubbed_when_the_flag_is_off(store, monkeypatch):
     monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    digest = _digest_for(
-        tmp_path, "bank.csv", "Date,Description,Amount\n1/2/26,REF 88293847192830429,1\n"
+    digest = await _digest_for(
+        store, "bank.csv", "Date,Description,Amount\n1/2/26,REF 88293847192830429,1\n"
     )
     assert "88293847192830429" in digest.content_peek
 
@@ -475,32 +461,32 @@ NEW_FORMAT_CSV = (
 
 
 @pytest.mark.parametrize("acct", ["2122902212", "21229022", "2122902"])
-def test_identifier_columns_are_masked_in_the_digest_at_any_length(tmp_path, acct):
+async def test_identifier_columns_are_masked_in_the_digest_at_any_length(store, acct):
     # The generic digit-run rule needs 9+ digits, so before `redact_columns` the
     # 7- and 8-digit cases reached the orchestrator prompt in full.
-    digest = _digest_for(tmp_path, "bank.csv", NEW_FORMAT_CSV.format(acct=acct))
+    digest = await _digest_for(store, "bank.csv", NEW_FORMAT_CSV.format(acct=acct))
     assert acct not in digest.content_peek
     assert f"••{acct[-4:]}" in digest.content_peek
     # The last 4 is what the orchestrator matches a statement to its account on.
 
 
-def test_check_number_column_is_masked_in_the_digest(tmp_path):
-    digest = _digest_for(tmp_path, "bank.csv", NEW_FORMAT_CSV.format(acct="2122902212"))
+async def test_check_number_column_is_masked_in_the_digest(store):
+    digest = await _digest_for(store, "bank.csv", NEW_FORMAT_CSV.format(acct="2122902212"))
     assert "Check=••1042" in digest.content_peek
 
 
-def test_digest_keeps_the_columns_the_orchestrator_routes_on(tmp_path):
-    digest = _digest_for(tmp_path, "bank.csv", NEW_FORMAT_CSV.format(acct="2122902212"))
+async def test_digest_keeps_the_columns_the_orchestrator_routes_on(store):
+    digest = await _digest_for(store, "bank.csv", NEW_FORMAT_CSV.format(acct="2122902212"))
     assert "WAL-MART ASSOCS. PAYROLL" in digest.content_peek
     assert "2541.90" in digest.content_peek
     assert "Post Date=7/30/2026" in digest.content_peek
 
 
-def test_unreadable_file_error_is_scrubbed_but_stays_diagnostic(tmp_path):
+async def test_unreadable_file_error_is_scrubbed_but_stays_diagnostic(store):
     # The read-failure peek quotes the file name, so it carries exactly the PII the
     # rest of the digest is scrubbed for. It is redacted like anything else — while
     # staying readable enough to diagnose the failure.
-    digest = _digest_for(tmp_path, "Tony Scoma Statement 1234567890.csv", "")
+    digest = await _digest_for(store, "Tony Scoma Statement 1234567890.csv", "")
     assert "could not read file" in digest.content_peek
     assert "1234567890" not in digest.content_peek
     assert "1234567890" not in digest.file_name

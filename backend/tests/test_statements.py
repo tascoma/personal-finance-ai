@@ -52,12 +52,12 @@ async def _seed_period_with_entries(session_factory, year: int, month: int):
     async with session_factory() as session:
         doc_pay = Document(
             period_id=period.period_id, document_type="paystub",
-            file_name="pay.pdf", file_path="/tmp/pay.pdf",
+            file_name="pay.pdf",
             source_account_code=100101, parse_status="complete",
         )
         doc_groc = Document(
             period_id=period.period_id, document_type="bank_statement",
-            file_name="bank.csv", file_path="/tmp/bank.csv",
+            file_name="bank.csv",
             source_account_code=100101, parse_status="complete",
         )
         session.add_all([doc_pay, doc_groc])

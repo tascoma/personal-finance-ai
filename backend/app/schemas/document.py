@@ -8,7 +8,6 @@ class DocumentCreate(BaseModel):
     period_id: uuid.UUID
     document_type: str
     file_name: str
-    file_path: str
     source_account_code: int | None = None
 
 
@@ -17,7 +16,7 @@ class DocumentRead(BaseModel):
     period_id: uuid.UUID
     document_type: str
     file_name: str
-    file_path: str
+    storage_key: str | None
     source_account_code: int | None
     parse_status: str
     parsed_at: datetime | None

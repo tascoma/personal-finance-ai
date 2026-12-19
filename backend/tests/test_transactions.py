@@ -29,7 +29,6 @@ async def seeded(session_factory):
             period_id=period.period_id,
             document_type="bank_statement",
             file_name="seed.csv",
-            file_path="/tmp/seed.csv",
             parse_status="complete",
         )
         session.add(doc)
