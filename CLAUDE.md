@@ -8,6 +8,20 @@ Template for building a React + FastAPI web app with a Pydantic-AI agent backend
 - **Test before closing.** Run or write a test for every change before reporting it done.
 - **Follow best practices.** Match the conventions and patterns already in the codebase. When in doubt, prefer the idiomatic approach for the language or framework in use.
 
+## Subagents
+
+Hand work that doesn't need Opus to the cheaper agents in `.claude/agents/`, without asking first. Keep design, debugging, reviews and anything touching prod in the main session.
+
+| Agent | Model | Use for |
+|---|---|---|
+| `test-runner` | Haiku | Running pytest, ruff, alembic check, vitest, lint and typecheck after a change; reports failures only |
+| `scout` | Haiku | Read-only lookups: where something is defined or used, how a pattern is done today |
+| `deploy-watcher` | Haiku | Render deploy status, logs and health checks (read-only) |
+| `implementer` | Sonnet | A change that is already designed: mechanical edits across files, one step of a plan |
+| `test-writer` | Sonnet | Writing tests for existing behavior |
+
+Give each agent a self-contained prompt (it doesn't see this conversation) and check what it reports before telling the user.
+
 ## Skills
 
 Invoke these for step-by-step procedures. Each skill lives in `.claude/skills/<name>/SKILL.md`.
