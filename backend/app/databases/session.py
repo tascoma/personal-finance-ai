@@ -24,9 +24,6 @@ engine: AsyncEngine = create_async_engine(
     async_database_url(_settings.database_url),
     echo=_settings.db_echo,
     pool_pre_ping=_settings.db_pool_pre_ping,
-    # Supabase's transaction pooler (port 6543) can't keep prepared statements.
-    # Remove once both Render backends use the session pooler (port 5432).
-    connect_args={"statement_cache_size": 0},
 )
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
