@@ -6,23 +6,17 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.databases import Base
 from app.models.account import Account
 from app.models.stated_balance import StatedBalance
 from app.services import period as period_service
 from app.services import stated_balance as stated_balance_service
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         session.add_all(
             [
@@ -66,7 +60,6 @@ async def session_factory():
         )
         await session.commit()
     yield factory
-    await eng.dispose()
 
 
 @pytest_asyncio.fixture

@@ -7,6 +7,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
+from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -85,6 +86,12 @@ async def test_delete_period_removes_all_children(session_factory):
     orphaned rows in documents/raw_transactions/stated_balances (and others)
     behind because it deleted the period without touching its children."""
     async with session_factory() as session:
+        session.add_all([
+            Account(account_code=100101, account_name="Checking", account_type="Asset",
+                    sub_category="Cash", normal_balance="debit"),
+            Account(account_code=520101, account_name="Groceries", account_type="Expense",
+                    sub_category="Food", normal_balance="debit"),
+        ])
         period = await period_service.create_period(session, 2026, 1)
         pid = period.period_id
 

@@ -77,4 +77,4 @@ def test_tracing_is_off_without_a_token(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(logfire, "configure", lambda **_: pytest.fail("tracing was turned on"))
     setup_tracing(Settings(_env_file=None, logfire_token=None))
     setup_tracing(Settings(_env_file=None, logfire_token=SecretStr("")))
-    assert not config.settings.logfire_token  # tests never send traces, whatever is in .env
+    assert not config.get_settings().logfire_token  # tests never send traces, whatever is in .env

@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.databases import Base
+from app.models.base import Base
 
 
 class DeviceToken(Base):

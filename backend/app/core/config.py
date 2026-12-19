@@ -1,7 +1,8 @@
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import SecretStr, model_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -10,7 +11,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 30
-    database_url: str = "postgresql+asyncpg://user:pass@localhost:5432/finance"
+    # Local Postgres (Homebrew postgresql@18). Override with DATABASE_URL in .env.
+    # A plain postgresql:// URL; app/databases/session.py adds the asyncpg driver.
+    database_url: str = "postgresql://localhost:5432/finance"
     host: str = "127.0.0.1"
     port: int = 8000
 
@@ -43,14 +46,12 @@ class Settings(BaseSettings):
 
     # Logfire write token. Traces of agent runs are sent only when this is set.
     logfire_token: SecretStr | None = None
+    logfire_environment: str = "development"
 
     # Database connection options
     db_pool_pre_ping: bool = True
     db_echo: bool = False
 
-    @property
-    def db_connect_args(self) -> dict:
-        return {"statement_cache_size": 0} if self.database_url.startswith("postgresql") else {}
 
     # Maximum file upload size in megabytes
     max_upload_size_mb: int = 20
@@ -84,15 +85,11 @@ class Settings(BaseSettings):
     # env is the sandbox, so this should be True for local dev too.
     apns_use_sandbox: bool = True
 
-    model_config = {"env_file": Path(__file__).resolve().parents[2] / ".env"}
-
-    @model_validator(mode="after")
-    def _normalize_database_url(self) -> "Settings":
-        # Render's managed Postgres injects URLs as `postgresql://...`; SQLAlchemy needs
-        # an explicit async driver. Rewrite only when no driver is specified.
-        if self.database_url.startswith("postgresql://"):
-            self.database_url = "postgresql+asyncpg://" + self.database_url[len("postgresql://"):]
-        return self
+    # backend/.env, wherever the app is started from. It also holds values only scripts
+    # read (STAGE_DATABASE_URL and the like), so unknown keys are ignored.
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / ".env", extra="ignore"
+    )
 
     @model_validator(mode="after")
     def _check_production_secret(self) -> "Settings":
@@ -101,4 +98,6 @@ class Settings(BaseSettings):
         return self
 
 
-settings = Settings()
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

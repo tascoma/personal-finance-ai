@@ -4,7 +4,7 @@ from datetime import date, datetime
 from sqlalchemy import CheckConstraint, Date, DateTime, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.databases import Base
+from app.models.base import Base
 
 
 class Period(Base):

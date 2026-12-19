@@ -23,7 +23,7 @@ from app.agents.models import AGENT_MODEL
 from app.agents.mortgage import ExtractedMortgage, run_mortgage_extractor
 from app.agents.paystub import ExtractedPaystubs, PaystubLine, run_paystub_extractor
 from app.agents.statement import ExtractedStatement, ExtractedTxn, run_statement_extractor
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -67,7 +67,7 @@ async def _pdf_text_for_llm(db: AsyncSession, path: Path, doc_label: str) -> str
     happens here rather than at each extractor.
     """
     text = extract_pdf_text(path)
-    if not settings.scrub_before_llm:
+    if not get_settings().scrub_before_llm:
         logger.warning("SCRUB_BEFORE_LLM is off — sending raw %s text to the LLM", doc_label)
         return text
     scrubbed, report = scrub_text(text, keep_terms=await account_keep_terms(db))
@@ -476,13 +476,13 @@ async def _post_opening_balances(db: AsyncSession, document: Document) -> int:
         raise ParseError("Period not found")
 
     needed_codes = {code for code, _ in rows}
-    needed_codes.add(settings.opening_balance_equity_account_code)
+    needed_codes.add(get_settings().opening_balance_equity_account_code)
     accounts_result = await db.scalars(
         select(Account).where(Account.account_code.in_(needed_codes))
     )
     accounts_by_code: dict[int, Account] = {a.account_code: a for a in accounts_result.all()}
 
-    equity_code = settings.opening_balance_equity_account_code
+    equity_code = get_settings().opening_balance_equity_account_code
     if equity_code not in accounts_by_code:
         raise ParseError(
             f"Equity offset account {equity_code} not found in Chart of Accounts — "

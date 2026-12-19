@@ -14,14 +14,13 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.models import AGENT_MODEL
 from app.agents.mortgage import ExtractedMortgage
 from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
 from app.agents.statement import ExtractedStatement, ExtractedTxn
-from app.core.config import settings
-from app.databases import Base
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -36,18 +35,12 @@ from app.services.file_readers import (
     extract_xlsx_rows,
 )
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
-
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         session.add_all(
             [
@@ -108,11 +101,23 @@ async def session_factory():
                     is_memo=False,
                     is_active=True,
                 ),
+                # Accounts the mortgage statement splits a payment into
+                # (_MORTGAGE_COMPONENTS in app/services/parse.py).
+                *(
+                    Account(account_code=code, account_name=name, account_type=kind,
+                            sub_category=kind, normal_balance=normal)
+                    for code, name, kind, normal in [
+                        (210102, "Mortgage Payable", "Liability", "credit"),
+                        (510101, "Mortgage Interest", "Expense", "debit"),
+                        (100202, "Escrow Account", "Asset", "debit"),
+                        (510102, "Property Taxes", "Expense", "debit"),
+                        (510103, "Home Insurance", "Expense", "debit"),
+                    ]
+                ),
             ]
         )
         await session.commit()
     yield factory
-    await eng.dispose()
 
 
 @pytest_asyncio.fixture
@@ -472,7 +477,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
     session_factory, statement_pdf_document, monkeypatch
 ):
     """The full-raw-text path: whatever pdfplumber returns becomes the prompt."""
-    monkeypatch.setattr(settings, "pii_identity_terms", "Anthony Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
     monkeypatch.setattr(
         parse_service, "extract_pdf_text", lambda path: RAW_STATEMENT_TEXT + "ANTHONY SCOMA\n"
     )
@@ -530,7 +535,7 @@ async def test_chart_of_accounts_names_survive_the_scrub(
 async def test_scrub_before_llm_false_sends_raw_text(
     session_factory, statement_pdf_document, monkeypatch
 ):
-    monkeypatch.setattr(settings, "scrub_before_llm", False)
+    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
     monkeypatch.setattr(parse_service, "extract_pdf_text", lambda path: RAW_STATEMENT_TEXT)
     extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
     monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)

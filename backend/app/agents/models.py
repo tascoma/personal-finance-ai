@@ -12,7 +12,7 @@ from pydantic_ai.models import Model, infer_model
 from pydantic_ai.providers import Provider
 from pydantic_ai.providers.gateway import gateway_provider
 
-from app.core import config
+from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def _provider(name: str) -> Provider[Any]:
         raise ModelConfigError(f"Use 'gateway/{name}:<model>' instead of '{name}:<model>'")
     # Passed in explicitly: pydantic-ai would look in os.environ, which doesn't include
     # values from backend/.env.
-    settings = config.settings
+    settings = get_settings()
     api_key = settings.pydantic_ai_gateway_api_key
     if not api_key or not api_key.get_secret_value():
         raise ModelConfigError("PYDANTIC_AI_GATEWAY_API_KEY is not set")

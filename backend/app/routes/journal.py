@@ -6,10 +6,9 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents._base import AgentError
-from app.dependencies import get_current_user, get_db_session, get_period_or_404
+from app.dependencies import DbSession, get_current_user, get_period_or_404
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -47,9 +46,9 @@ def _build_entry_with_lines(
 
 @router.get("/periods/{period_id}/journal", response_model=JournalPageResponse)
 async def get_journal_page(
+    db: DbSession,
     period_id: uuid.UUID,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> JournalPageResponse:
     accounts_result = await db.scalars(
         select(Account).where(Account.is_active.is_(True)).order_by(Account.account_code)
@@ -124,8 +123,8 @@ async def get_journal_page(
     dependencies=[Depends(get_period_or_404)],
 )
 async def classify_transactions(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     try:
         count = await classify_service.classify_period(db, period_id)
@@ -137,9 +136,9 @@ async def classify_transactions(
 
 @router.post("/periods/{period_id}/post", response_model=CountResult)
 async def post_transactions(
+    db: DbSession,
     period_id: uuid.UUID,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     if period.status != "pending_close":
         raise HTTPException(status_code=400, detail="Posting is only allowed in the journal phase (pending_close)")
@@ -153,10 +152,10 @@ async def post_transactions(
 
 @router.post("/periods/{period_id}/journal/entries", response_model=JournalEntryWithLines, status_code=status.HTTP_201_CREATED)
 async def create_manual_journal_entry(
+    db: DbSession,
     period_id: uuid.UUID,
     body: ManualJournalEntryCreate,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> JournalEntryWithLines:
     if period.status == "closed":
         raise HTTPException(status_code=400, detail="Period is closed")
@@ -189,10 +188,10 @@ async def create_manual_journal_entry(
 
 @router.delete("/periods/{period_id}/journal/entries/{entry_id}", response_model=OperationResult)
 async def delete_journal_entry(
+    db: DbSession,
     period_id: uuid.UUID,
     entry_id: uuid.UUID,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> OperationResult:
     if period.status == "closed":
         raise HTTPException(status_code=400, detail="Cannot delete entries from a closed period")

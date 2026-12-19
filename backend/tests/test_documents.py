@@ -68,7 +68,9 @@ async def test_upload_without_document_type_defaults_to_unknown(
 async def test_upload_rejects_oversized_file_without_leaving_partial(
     client: AsyncClient, session_factory, open_period, monkeypatch
 ):
-    from app.core.config import settings
+    from app.core.config import get_settings
+
+    settings = get_settings()
 
     monkeypatch.setattr(settings, "max_upload_size_mb", 1)
     oversized = b"%PDF-1.4 " + b"x" * (2 * 1024 * 1024)  # 2 MB > 1 MB limit
@@ -230,6 +232,7 @@ async def test_delete_document_cascades_to_parsed_data(
     from datetime import date
     from decimal import Decimal
 
+    from app.models.account import Account
     from app.models.journal import JournalEntry, JournalLine
     from app.models.raw_transaction import RawTransaction
     from app.models.review_queue import ReviewQueue
@@ -246,6 +249,13 @@ async def test_delete_document_cascades_to_parsed_data(
         doc_id = doc.document_id
         period_id = doc.period_id
 
+        session.add_all([
+            Account(account_code=1000, account_name="Cash", account_type="Asset",
+                    sub_category="Cash", normal_balance="debit"),
+            Account(account_code=2000, account_name="Card", account_type="Liability",
+                    sub_category="Credit Cards", normal_balance="credit"),
+        ])
+        await session.flush()  # no ORM relationships, so parents go first
         entry_id = uuid.uuid4()
         session.add(JournalEntry(
             entry_id=entry_id,
@@ -256,6 +266,7 @@ async def test_delete_document_cascades_to_parsed_data(
             source_document_id=doc_id,
             created_by="python",
         ))
+        await session.flush()
         session.add(JournalLine(
             entry_id=entry_id, account_code=1000,
             debit_amount=Decimal("10"), credit_amount=Decimal("0"),
@@ -276,6 +287,7 @@ async def test_delete_document_cascades_to_parsed_data(
             status="posted",
             journal_entry_id=entry_id,
         ))
+        await session.flush()
         session.add(ReviewQueue(
             period_id=period_id,
             raw_txn_id=raw_id,

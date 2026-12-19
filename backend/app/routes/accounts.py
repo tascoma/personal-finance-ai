@@ -2,9 +2,8 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -17,7 +16,7 @@ router = APIRouter(tags=["accounts"], dependencies=[Depends(get_current_user)])
 
 @router.get("/accounts", response_model=list[AccountRead])
 async def list_accounts(
-    db: AsyncSession = Depends(get_db_session),
+    db: DbSession,
     include_inactive: bool = Query(
         default=False, description="Include archived (is_active=False) accounts."
     ),
@@ -31,8 +30,8 @@ async def list_accounts(
 
 @router.post("/accounts", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
 async def create_account(
+    db: DbSession,
     body: AccountCreate,
-    db: AsyncSession = Depends(get_db_session),
 ) -> AccountRead:
     if await db.get(Account, body.account_code) is not None:
         raise HTTPException(
@@ -49,9 +48,9 @@ async def create_account(
 
 @router.patch("/accounts/{account_code}", response_model=AccountRead)
 async def update_account(
+    db: DbSession,
     account_code: int,
     body: AccountUpdate,
-    db: AsyncSession = Depends(get_db_session),
 ) -> AccountRead:
     account = await db.get(Account, account_code)
     if account is None:

@@ -150,14 +150,16 @@ async def _seed_line_in_period(session_factory, account_code: int, period_status
     period_id = uuid.uuid4()
     entry_id = uuid.uuid4()
     async with session_factory() as session:
-        session.add_all([
-            Period(period_id=period_id, period_start=date(2026, 1, 1),
-                   period_end=date(2026, 1, 31), status=period_status),
-            JournalEntry(entry_id=entry_id, period_id=period_id, entry_date=date(2026, 1, 15),
-                         description="Test", source_type="manual", created_by="user"),
-            JournalLine(entry_id=entry_id, account_code=account_code,
-                        debit_amount=Decimal("100.00"), credit_amount=Decimal("0")),
-        ])
+        # No ORM relationships link these, so flush each parent before its child.
+        session.add(Period(period_id=period_id, period_start=date(2026, 1, 1),
+                           period_end=date(2026, 1, 31), status=period_status))
+        await session.flush()
+        session.add(JournalEntry(entry_id=entry_id, period_id=period_id,
+                                 entry_date=date(2026, 1, 15), description="Test",
+                                 source_type="manual", created_by="user"))
+        await session.flush()
+        session.add(JournalLine(entry_id=entry_id, account_code=account_code,
+                                debit_amount=Decimal("100.00"), credit_amount=Decimal("0")))
         await session.commit()
 
 

@@ -25,7 +25,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from app.core.config import settings
+from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +245,7 @@ def scrub_descriptions_for_prompt(
     silently passed the text through. Route the gate through here so turning the
     escape hatch off is always visible in the logs.
     """
-    if not settings.scrub_before_llm:
+    if not get_settings().scrub_before_llm:
         logger.warning(
             "PII scrubbing disabled (SCRUB_BEFORE_LLM=false); sending raw text to the LLM for %s",
             context,
@@ -347,7 +347,7 @@ def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[st
     # Identity terms run before keep_terms are parked, so a configured name wins
     # over an account name that happens to contain it ("Scoma Family Checking").
     # Privacy beats source-account matching; the account can be renamed.
-    working = _apply_identity_terms(text, settings.pii_identity_term_list, report)
+    working = _apply_identity_terms(text, get_settings().pii_identity_term_list, report)
 
     working, parked = _park_keep_terms(working, keep_terms)
 

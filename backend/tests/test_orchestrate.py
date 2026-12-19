@@ -15,12 +15,11 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents._base import AgentError
 from app.agents.orchestrator import DocumentPlan, OrchestrationPlan
-from app.core.config import settings
-from app.databases import Base
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
@@ -29,18 +28,12 @@ from app.services import document as document_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
-
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         session.add_all(
             [
@@ -66,7 +59,6 @@ async def session_factory():
         )
         await session.commit()
     yield factory
-    await eng.dispose()
 
 
 @pytest_asyncio.fixture
@@ -459,7 +451,7 @@ def test_csv_digest_keeps_institution_name_via_keep_terms(tmp_path):
 
 
 def test_digest_file_name_is_scrubbed_but_keeps_its_last4(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "pii_identity_terms", "Anthony Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
     digest = _digest_for(
         tmp_path, "Anthony Scoma Credit Card - 6120.csv", "Date,Description,Amount\n1/2/26,X,1\n"
     )
@@ -469,7 +461,7 @@ def test_digest_file_name_is_scrubbed_but_keeps_its_last4(tmp_path, monkeypatch)
 
 
 def test_digest_is_not_scrubbed_when_the_flag_is_off(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "scrub_before_llm", False)
+    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
     digest = _digest_for(
         tmp_path, "bank.csv", "Date,Description,Amount\n1/2/26,REF 88293847192830429,1\n"
     )

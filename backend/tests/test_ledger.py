@@ -6,22 +6,16 @@ from decimal import Decimal
 
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.databases import Base
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         session.add_all([
             Account(account_code=100101, account_name="Checking", account_type="Asset",
@@ -32,7 +26,6 @@ async def session_factory():
         ])
         await session.commit()
     yield factory
-    await eng.dispose()
 
 
 async def test_ledger_empty_when_no_periods(client: AsyncClient):
@@ -53,6 +46,7 @@ async def test_ledger_lists_entries_grouped_by_period(client, session_factory):
             period_end=date(2025, 12, 31),
             status="closed",
         ))
+        await session.flush()  # no ORM relationships, so parents go first
         session.add(JournalEntry(
             entry_id=entry_id,
             period_id=period_id,
@@ -62,6 +56,7 @@ async def test_ledger_lists_entries_grouped_by_period(client, session_factory):
             is_adjusting=True,
             created_by="python",
         ))
+        await session.flush()
         session.add(JournalLine(
             entry_id=entry_id, account_code=100101,
             debit_amount=Decimal("5200.00"), credit_amount=Decimal("0"),

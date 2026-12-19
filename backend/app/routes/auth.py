@@ -3,11 +3,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.core.ratelimit import auth_limit_key, limiter
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.models.device_token import DeviceToken
 from app.models.user import User
 from app.schemas.auth import (
@@ -41,20 +40,20 @@ def _set_refresh_cookie(response: Response, token: str) -> None:
         key=_REFRESH_COOKIE,
         value=token,
         httponly=True,
-        secure=settings.app_env == "production",
+        secure=get_settings().app_env == "production",
         samesite="lax",
-        max_age=settings.refresh_token_expire_days * 86_400,
+        max_age=get_settings().refresh_token_expire_days * 86_400,
         path="/api/v1/auth",
     )
 
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 async def register(
-    body: UserRegister, db: AsyncSession = Depends(get_db_session)
+    body: UserRegister, db: DbSession
 ) -> UserRead:
     # Single-user deployment: public registration is closed. The 404 mirrors what
     # an unmounted route would return so the endpoint's existence isn't advertised.
-    if not settings.allow_registration:
+    if not get_settings().allow_registration:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         user = await register_user(db, email=body.email, password=body.password)
@@ -64,12 +63,12 @@ async def register(
 
 
 @router.post("/login", response_model=TokenResponse)
-@limiter.limit(lambda: settings.auth_rate_limit, key_func=auth_limit_key)
+@limiter.limit(lambda: get_settings().auth_rate_limit, key_func=auth_limit_key)
 async def login(
+    db: DbSession,
     request: Request,
     body: UserLogin,
     response: Response,
-    db: AsyncSession = Depends(get_db_session),
 ) -> TokenResponse:
     try:
         user = await authenticate_user(db, email=body.email, password=body.password)
@@ -88,11 +87,11 @@ async def login(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-@limiter.limit(lambda: settings.auth_rate_limit, key_func=auth_limit_key)
+@limiter.limit(lambda: get_settings().auth_rate_limit, key_func=auth_limit_key)
 async def refresh(
+    db: DbSession,
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db_session),
     refresh_token: str | None = Cookie(default=None, alias=_REFRESH_COOKIE),
 ) -> TokenResponse:
     if refresh_token is None:
@@ -125,8 +124,8 @@ async def refresh(
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
+    db: DbSession,
     response: Response,
-    db: AsyncSession = Depends(get_db_session),
     refresh_token: str | None = Cookie(default=None, alias=_REFRESH_COOKIE),
 ) -> None:
     if refresh_token is not None:
@@ -149,9 +148,9 @@ async def me(current_user: User = Depends(get_current_user)) -> UserRead:
     status_code=status.HTTP_201_CREATED,
 )
 async def register_device_token(
+    db: DbSession,
     body: DeviceTokenRegister,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_session),
 ) -> DeviceTokenRead:
     """Register or refresh an APNs token for the calling user.
 
@@ -187,9 +186,9 @@ async def register_device_token(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_device_token(
+    db: DbSession,
     apns_token: str,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_session),
 ) -> None:
     """Drop a token (called by the iOS app on logout). Idempotent — succeeds
     silently if the token isn't on file or belongs to another user."""

@@ -2,9 +2,8 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.models.document import Document
 from app.schemas.api_responses import CountResult, OperationResult, SourceAccountRequest
 from app.schemas.document import DocumentRead
@@ -21,11 +20,11 @@ router = APIRouter(tags=["documents"], dependencies=[Depends(get_current_user)])
 
 @router.post("/periods/{period_id}/documents", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
 async def upload_document(
+    db: DbSession,
     period_id: uuid.UUID,
     file: UploadFile = File(...),
     document_type: str = Form("unknown"),
     source_account_code: int | None = Form(None),
-    db: AsyncSession = Depends(get_db_session),
 ) -> DocumentRead:
     try:
         doc = await document_service.save_upload(
@@ -42,9 +41,9 @@ async def upload_document(
 
 @router.delete("/periods/{period_id}/documents/{document_id}", response_model=OperationResult)
 async def delete_document(
+    db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> OperationResult:
     try:
         await document_service.delete_document(db, document_id)
@@ -56,9 +55,9 @@ async def delete_document(
 
 @router.post("/periods/{period_id}/documents/{document_id}/parse", response_model=DocumentRead)
 async def parse_document(
+    db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> DocumentRead:
     doc = await db.get(Document, document_id)
     if doc is None or doc.period_id != period_id:
@@ -86,9 +85,9 @@ async def parse_document(
 
 @router.post("/periods/{period_id}/documents/{document_id}/unpost", response_model=CountResult)
 async def unpost_document(
+    db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     unposted = await journal_service.unpost_document(db, document_id, period_id)
     logger.info("Unposted %d transactions for document %s in period %s", unposted, document_id, period_id)
@@ -97,10 +96,10 @@ async def unpost_document(
 
 @router.patch("/periods/{period_id}/documents/{document_id}/source-account", response_model=DocumentRead)
 async def set_source_account(
+    db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
     body: SourceAccountRequest,
-    db: AsyncSession = Depends(get_db_session),
 ) -> DocumentRead:
     doc = await db.get(Document, document_id)
     if doc is None or doc.period_id != period_id:

@@ -10,10 +10,11 @@ from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.agents.models import load_default_models
-from app.core.config import settings
+from app.core.config import get_settings
 from app.core.logging import configure_logging, request_id_ctx
 from app.core.ratelimit import limiter
 from app.core.tracing import flush_tracing, setup_tracing
+from app.databases.session import engine
 from app.routes import (
     accounts as api_accounts,
 )
@@ -48,6 +49,7 @@ from app.routes import (
     transactions as api_transactions,
 )
 
+settings = get_settings()
 setup_tracing(settings)
 
 
@@ -56,8 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging()
     load_default_models()  # before any request: loading in a thread stalled on Render
     yield
-    from app.databases import engine as _engine
-    await _engine.dispose()
+    await engine.dispose()
     await flush_tracing(settings)
 
 

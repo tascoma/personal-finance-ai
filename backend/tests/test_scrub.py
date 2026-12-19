@@ -1,12 +1,12 @@
 """Unit tests for the deterministic PII/PCI scrubber.
 
 These are pure-function tests — no DB or fixtures needed. `pii_identity_terms`
-is a settings value, so the few tests that exercise it patch `settings` directly.
+is a settings value, so the few tests that exercise it patch `get_settings()` directly.
 """
 
 import pytest
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.services.scrub import (
     is_sensitive_column,
     normalize_header,
@@ -135,27 +135,27 @@ def test_amounts_dates_and_payroll_labels_pass_through_unchanged(text):
 
 
 def test_identity_terms_are_matched_literally_and_case_insensitively(monkeypatch):
-    monkeypatch.setattr(settings, "pii_identity_terms", "Anthony Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
     assert scrubbed("Pay to ANTHONY SCOMA only") == "Pay to [NAME] only"
 
 
 def test_longest_identity_term_wins(monkeypatch):
     # "Scoma" alone would leave "Anthony [NAME]" behind.
-    monkeypatch.setattr(settings, "pii_identity_terms", "Scoma,Anthony Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Scoma,Anthony Scoma")
     assert scrubbed("Anthony Scoma") == "[NAME]"
 
 
 def test_identity_terms_beat_keep_terms(monkeypatch):
     # An account the user named after themselves: privacy wins, and they can
     # rename the account if source-account matching suffers.
-    monkeypatch.setattr(settings, "pii_identity_terms", "Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Scoma")
     assert scrubbed("Scoma Family Checking", keep_terms=["Scoma Family Checking"]) == (
         "[NAME] Family Checking"
     )
 
 
 def test_empty_identity_terms_setting_is_a_no_op(monkeypatch):
-    monkeypatch.setattr(settings, "pii_identity_terms", "")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "")
     assert scrubbed("Anthony Scoma") == "Anthony Scoma"
 
 
@@ -170,8 +170,8 @@ def test_empty_identity_terms_setting_is_a_no_op(monkeypatch):
     ],
 )
 def test_identity_term_list_parsing(monkeypatch, raw, expected):
-    monkeypatch.setattr(settings, "pii_identity_terms", raw)
-    assert settings.pii_identity_term_list == expected
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", raw)
+    assert get_settings().pii_identity_term_list == expected
 
 
 # ── keep_terms ──────────────────────────────────────────────────────────────
@@ -264,12 +264,12 @@ def test_glued_identifier_is_not_mistaken_for_an_account_number():
 def test_identity_terms_match_across_stripped_whitespace(monkeypatch):
     # A configured "Michael Anthony" has to match a PDF that extracted as
     # "MICHAELANTHONY", so whitespace inside a term is treated as optional.
-    monkeypatch.setattr(settings, "pii_identity_terms", "Michael Anthony")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Michael Anthony")
     assert scrubbed("MICHAELANTHONYSCOMA") == "[NAME]SCOMA"
 
 
 def test_adjacent_name_placeholders_collapse(monkeypatch):
-    monkeypatch.setattr(settings, "pii_identity_terms", "Michael Anthony,Scoma")
+    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Michael Anthony,Scoma")
     assert scrubbed("MICHAELANTHONYSCOMA") == "[NAME]"
     assert scrubbed("Michael Anthony Scoma") == "[NAME]"
 

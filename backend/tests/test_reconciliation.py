@@ -12,11 +12,11 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.reconciliation import AccountAnalysis, ReconciliationAnalysis
-from app.databases import Base
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import get_current_user
+from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
@@ -30,8 +30,6 @@ from app.services import reconciliation as recon_service
 from app.services import statements as statements_service
 from app.services.reconciliation import ReconciliationError
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
 _ZERO = Decimal("0")
 
 
@@ -39,11 +37,8 @@ _ZERO = Decimal("0")
 
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as s:
         s.add_all([
             Account(account_code=100101, account_name="Checking",
@@ -73,7 +68,6 @@ async def session_factory():
         ])
         await s.commit()
     yield factory
-    await eng.dispose()
 
 
 async def _make_period(factory, year: int, month: int, target_status: str = "pending_close") -> Period:
@@ -429,7 +423,7 @@ async def client(session_factory, monkeypatch):
         import uuid
         return User(user_id=uuid.uuid4(), email="test@test.com", hashed_password="", is_active=True)
 
-    app.dependency_overrides[get_db_session] = override_db
+    app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = _mock_user
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", follow_redirects=True) as c:

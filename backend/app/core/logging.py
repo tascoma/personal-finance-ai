@@ -3,7 +3,7 @@ import logging.handlers
 from contextvars import ContextVar
 from pathlib import Path
 
-from app.core.config import settings
+from app.core.config import get_settings
 
 _LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 _FMT = "%(asctime)s %(levelname)s [%(request_id)s] %(name)s %(message)s"
@@ -26,7 +26,7 @@ class _NoHealthCheck(logging.Filter):
 
 
 def configure_logging() -> None:
-    level = getattr(logging, settings.log_level.upper(), logging.INFO)
+    level = getattr(logging, get_settings().log_level.upper(), logging.INFO)
     _LOG_DIR.mkdir(exist_ok=True)
 
     file_handler = logging.handlers.RotatingFileHandler(

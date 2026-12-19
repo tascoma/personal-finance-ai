@@ -16,7 +16,7 @@ def setup_tracing(settings: Settings) -> None:
     logfire.configure(
         token=settings.logfire_token.get_secret_value(),
         service_name=SERVICE_NAME,
-        environment=settings.app_env,
+        environment=settings.logfire_environment,
         console=False,
     )
     # Prompts hold statement text, balances and income, so leave out what the app sends
