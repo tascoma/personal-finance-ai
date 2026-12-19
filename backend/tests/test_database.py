@@ -5,9 +5,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.databases import Base, init_db
+from app.databases.session import async_database_url
 from app.models import (
     Account,
     JournalEntry,
@@ -15,51 +15,30 @@ from app.models import (
     Period,
     StatedBalance,
 )
-
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
-
-@pytest_asyncio.fixture
-async def engine():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield eng
-    await eng.dispose()
+from scripts.seed_accounts import ACCOUNTS, seed_accounts
 
 
 @pytest_asyncio.fixture
-async def session(engine):
-    factory = async_sessionmaker(engine, expire_on_commit=False)
+async def session(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as s:
         yield s
 
 
-@pytest_asyncio.fixture
-async def seeded_engine():
-    """Engine with tables created and CoA seeded via init_db."""
-    from app import databases as db_module
-
-    orig_engine = db_module.engine
-    orig_session_local = db_module.AsyncSessionLocal
-
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    db_module.engine = eng
-    db_module.AsyncSessionLocal = async_sessionmaker(eng, expire_on_commit=False)
-
-    await init_db()
-
-    yield eng
-
-    db_module.engine = orig_engine
-    db_module.AsyncSessionLocal = orig_session_local
-    await eng.dispose()
+def test_async_database_url_adds_asyncpg_driver():
+    assert (
+        async_database_url("postgresql://user:p%40ss@localhost:5432/finance")
+        == "postgresql+asyncpg://user:p%40ss@localhost:5432/finance"
+    )
+    assert async_database_url("postgresql+asyncpg://localhost/finance") == (
+        "postgresql+asyncpg://localhost/finance"
+    )
 
 
-async def test_accounts_seeded(seeded_engine):
-    factory = async_sessionmaker(seeded_engine, expire_on_commit=False)
-    async with factory() as session:
-        count = await session.scalar(select(func.count()).select_from(Account))
+async def test_seed_accounts_loads_the_chart_once(session: AsyncSession):
+    assert await seed_accounts(session) == len(ACCOUNTS) == 69
+    assert await seed_accounts(session) == 0  # running it again adds nothing
+    count = await session.scalar(select(func.count()).select_from(Account))
     assert count == 69
 
 
@@ -210,7 +189,7 @@ async def test_stated_balance_unique(session: AsyncSession):
 async def test_every_model_module_is_exported_from_app_models():
     """Every model class on disk must be re-exported by `app.models`.
 
-    Alembic's autogenerate and `init_db()`'s `create_all` both diff against
+    Alembic's autogenerate and the tests' `create_all` both diff against
     `Base.metadata`, which is populated purely as an import side effect. A model
     that exists on disk but is not imported by `app/models/__init__.py` is
     invisible to both: `create_all` silently skips the table, and the next

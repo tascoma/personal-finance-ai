@@ -2,9 +2,8 @@ import logging
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import String, cast, exists, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -19,9 +18,9 @@ router = APIRouter(tags=["search"], dependencies=[Depends(get_current_user)])
 
 @router.get("/search", response_model=SearchResponse)
 async def global_search(
+    db: DbSession,
     q: str = Query(min_length=1, max_length=100),
     limit_per_type: int = Query(default=6, ge=1, le=20),
-    db: AsyncSession = Depends(get_db_session),
 ) -> SearchResponse:
     terms = q.split()
     if not terms:

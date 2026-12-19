@@ -9,7 +9,6 @@ from pydantic_ai.models.test import TestModel
 from app.agents import _base, classifier, models
 from app.agents._base import AgentError
 from app.agents.models import AGENT_MODEL, ModelConfigError, get_model
-from app.core import config
 from app.core.config import Settings
 from app.main import app
 
@@ -23,7 +22,7 @@ def use_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
 
     def set_key(key: SecretStr | None, **settings) -> None:
         replacement = Settings(_env_file=None, pydantic_ai_gateway_api_key=key, **settings)
-        monkeypatch.setattr(config, "settings", replacement)
+        monkeypatch.setattr(models, "get_settings", lambda: replacement)
 
     get_model.cache_clear()
     yield set_key

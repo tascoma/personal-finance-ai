@@ -1,13 +1,14 @@
 """Shared test scaffolding.
 
-Every route test needs the same three things: an in-memory SQLite engine with
-the schema created, an `AsyncClient` bound to the app, and the two dependency
-overrides that supply a session and a signed-in user. Those were previously
-re-declared in each of 17 test modules — byte-identical in most of them — so
-they live here instead.
+Tests run on Postgres, like prod: the `finance_test` database by default, or
+TEST_DATABASE_URL. The schema is created once per run, and every table is
+emptied after each test. Without a reachable Postgres the database tests are
+skipped.
 
-Modules that need seeded reference data override `session_factory` locally;
-pytest resolves a module-level fixture ahead of the one defined here.
+Every route test needs the same three things: a session factory on that
+database, an `AsyncClient` bound to the app, and the two dependency overrides
+that supply a session and a signed-in user. Modules that need seeded reference
+data override `session_factory` locally, built on the `db_engine` fixture.
 """
 
 import os
@@ -19,6 +20,11 @@ from collections.abc import AsyncIterator, Callable
 os.environ["PYDANTIC_AI_GATEWAY_API_KEY"] = ""
 os.environ["LOGFIRE_TOKEN"] = ""
 
+# The app's own engine (used outside requests, e.g. by APNs tasks) must never
+# reach the development database either.
+TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "postgresql://localhost:5432/finance_test")
+os.environ["DATABASE_URL"] = TEST_DB_URL
+
 # Public registration is disabled by default (single-user deployment); the test
 # suite exercises the /auth/register endpoint, so re-enable it for tests.
 os.environ.setdefault("ALLOW_REGISTRATION", "true")
@@ -27,20 +33,27 @@ os.environ.setdefault("ALLOW_REGISTRATION", "true")
 # never trips except in the dedicated rate-limit test (which overrides it).
 os.environ.setdefault("AUTH_RATE_LIMIT", "100000/minute")
 
+import asyncio  # noqa: E402
+
+import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402 — must follow the env defaults above
 from httpx import ASGITransport, AsyncClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool  # noqa: E402
 
-from app.databases import Base  # noqa: E402
-from app.dependencies import get_current_user, get_db_session  # noqa: E402
+import app.models  # noqa: E402,F401 — registers every table on Base.metadata
+from app.databases.session import async_database_url  # noqa: E402
+from app.dependencies import get_current_user  # noqa: E402
+from app.dependencies.db import get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.base import Base  # noqa: E402
 from app.models.user import User  # noqa: E402
-
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -55,19 +68,49 @@ def make_test_user() -> User:
     )
 
 
+def _make_engine() -> AsyncEngine:
+    # NullPool: each test runs in its own event loop, so connections can't be reused.
+    return create_async_engine(async_database_url(TEST_DB_URL), poolclass=NullPool)
+
+
+@pytest.fixture(scope="session")
+def _schema() -> None:
+    """Create every table once per run, from the models (migrations are checked in CI)."""
+
+    async def create() -> None:
+        eng = _make_engine()
+        try:
+            async with eng.begin() as conn:
+                await conn.run_sync(Base.metadata.drop_all)
+                await conn.run_sync(Base.metadata.create_all)
+        finally:
+            await eng.dispose()
+
+    try:
+        asyncio.run(create())
+    except OSError as exc:  # Postgres isn't running locally
+        pytest.skip(f"Postgres not reachable: {exc}")
+
+
 @pytest_asyncio.fixture
-async def session_factory() -> AsyncIterator[SessionFactory]:
-    """In-memory engine with the full schema created.
+async def db_engine(_schema: None) -> AsyncIterator[AsyncEngine]:
+    """An engine on the test database. Every table is emptied after the test."""
+    eng = _make_engine()
+    yield eng
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    async with eng.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+    await eng.dispose()
+
+
+@pytest_asyncio.fixture
+async def session_factory(db_engine: AsyncEngine) -> AsyncIterator[SessionFactory]:
+    """Sessions on the test database, with no data.
 
     Override this in a module that needs seeded reference data (see
     test_statements.py and test_ledger.py, which seed a chart of accounts).
     """
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
-    yield factory
-    await eng.dispose()
+    yield async_sessionmaker(db_engine, expire_on_commit=False)
 
 
 def _override_db(session_factory: SessionFactory) -> Callable[[], AsyncIterator[AsyncSession]]:
@@ -81,7 +124,7 @@ def _override_db(session_factory: SessionFactory) -> Callable[[], AsyncIterator[
 @pytest_asyncio.fixture
 async def client(session_factory: SessionFactory) -> AsyncIterator[AsyncClient]:
     """Authenticated client. `get_current_user` yields a throwaway user."""
-    app.dependency_overrides[get_db_session] = _override_db(session_factory)
+    app.dependency_overrides[get_db] = _override_db(session_factory)
     app.dependency_overrides[get_current_user] = make_test_user
     transport = ASGITransport(app=app)
     async with AsyncClient(
@@ -98,7 +141,7 @@ async def anon_client(session_factory: SessionFactory) -> AsyncIterator[AsyncCli
     Used by the /auth tests, which need register/login/refresh to run through
     the actual dependency rather than a stubbed user.
     """
-    app.dependency_overrides[get_db_session] = _override_db(session_factory)
+    app.dependency_overrides[get_db] = _override_db(session_factory)
     transport = ASGITransport(app=app)
     async with AsyncClient(
         transport=transport, base_url="http://test", follow_redirects=True

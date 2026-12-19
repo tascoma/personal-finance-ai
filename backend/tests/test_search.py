@@ -6,7 +6,7 @@ from datetime import date
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.dependencies import get_db_session
+from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
 from app.models.document import Document
@@ -115,7 +115,7 @@ async def test_search_requires_auth(session_factory):
         async with session_factory() as session:
             yield session
 
-    app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_db] = override_get_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         response = await c.get("/api/v1/search?q=amazon")

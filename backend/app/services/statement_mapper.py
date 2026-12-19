@@ -32,7 +32,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.agents.statement import ExtractedTxn, ResolvedColumns, run_schema_mapper
-from app.core.config import settings
+from app.core.config import get_settings
 from app.services.file_readers import ParseError
 from app.services.scrub import (
     is_sensitive_column,
@@ -318,7 +318,7 @@ def _build_schema_prompt(headers: Sequence[str], data_rows: Sequence[Sequence[An
     do is worth letting an institution or product name through unredacted.
     """
     samples = list(data_rows[:SAMPLE_ROWS])
-    if settings.scrub_before_llm:
+    if get_settings().scrub_before_llm:
         samples, column_report = redact_columns(headers, samples, mask_bare_identifiers=True)
         rendered = "\n".join(" | ".join(cells) for cells in samples)
         rendered, text_report = scrub_text(rendered)

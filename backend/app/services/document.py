@@ -14,7 +14,7 @@ from fastapi import UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -84,7 +84,7 @@ async def save_upload(
 
     # Stream to disk in chunks and abort the moment the size limit is exceeded, so a
     # large upload is never fully buffered in memory before being rejected.
-    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
     bytes_written = 0
     chunk_size = 1024 * 1024
     try:
@@ -93,7 +93,7 @@ async def save_upload(
                 bytes_written += len(chunk)
                 if bytes_written > max_bytes:
                     raise DocumentError(
-                        f"File exceeds maximum upload size of {settings.max_upload_size_mb} MB"
+                        f"File exceeds maximum upload size of {get_settings().max_upload_size_mb} MB"
                     )
                 out.write(chunk)
     except DocumentError:
@@ -188,10 +188,11 @@ async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> None:
         JournalEntry.source_document_id == document_id
     )
 
+    # Children first: raw_transactions.journal_entry_id points at the entries.
     await db.execute(delete(ReviewQueue).where(ReviewQueue.raw_txn_id.in_(raw_txn_subq)))
+    await db.execute(delete(RawTransaction).where(RawTransaction.document_id == document_id))
     await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(entry_subq)))
     await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == document_id))
-    await db.execute(delete(RawTransaction).where(RawTransaction.document_id == document_id))
     await db.execute(delete(Document).where(Document.document_id == document_id))
 
     Path(document.file_path).unlink(missing_ok=True)

@@ -32,7 +32,7 @@ from jose import jwt
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.device_token import DeviceToken
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,10 @@ logger = logging.getLogger(__name__)
 
 def _credentials_present() -> bool:
     return bool(
-        settings.apns_auth_key_p8
-        and settings.apns_key_id
-        and settings.apns_team_id
-        and settings.apns_bundle_id
+        get_settings().apns_auth_key_p8
+        and get_settings().apns_key_id
+        and get_settings().apns_team_id
+        and get_settings().apns_bundle_id
     )
 
 
@@ -59,18 +59,18 @@ def _build_jwt() -> str:
     """ES256 JWT, valid for up to 60 minutes per Apple's spec. Cached at the
     call site by keeping the issued token in memory until expiry — for a
     low-volume backend, re-signing per send is also acceptable."""
-    headers = {"alg": "ES256", "kid": settings.apns_key_id}
+    headers = {"alg": "ES256", "kid": get_settings().apns_key_id}
     payload = {
-        "iss": settings.apns_team_id,
+        "iss": get_settings().apns_team_id,
         "iat": int(time.time()),
     }
-    return jwt.encode(payload, settings.apns_auth_key_p8, algorithm="ES256", headers=headers)
+    return jwt.encode(payload, get_settings().apns_auth_key_p8, algorithm="ES256", headers=headers)
 
 
 def _apns_host() -> str:
     return (
         "https://api.sandbox.push.apple.com"
-        if settings.apns_use_sandbox
+        if get_settings().apns_use_sandbox
         else "https://api.push.apple.com"
     )
 
@@ -124,7 +124,7 @@ async def notify_user(
             url = f"{_apns_host()}/3/device/{row.apns_token}"
             headers = {
                 "authorization": f"bearer {token_jwt}",
-                "apns-topic": settings.apns_bundle_id,
+                "apns-topic": get_settings().apns_bundle_id,
                 "apns-push-type": "alert",
                 "content-type": "application/json",
             }
@@ -171,17 +171,17 @@ async def notify_user_background(
     """`notify_user` for use from a FastAPI BackgroundTask.
 
     Background tasks run *after* the request's dependency teardown, so the
-    session yielded by `get_db_session` is already closed by the time the task
+    session yielded by `get_db` is already closed by the time the task
     executes. Passing that session in would raise on first use. Open a fresh
     one instead, scoped to the task.
 
     Exceptions are swallowed: a background push failure must not surface as an
     unhandled error in the ASGI layer after the response has been sent.
     """
-    from app.databases import AsyncSessionLocal
+    from app.databases.session import SessionLocal
 
     try:
-        async with AsyncSessionLocal() as db:
+        async with SessionLocal() as db:
             return await notify_user(db, user_id, title=title, body=body, extra=extra)
     except Exception:
         logger.exception("Background push to user %s failed", user_id)

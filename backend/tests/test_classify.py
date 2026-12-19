@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion
-from app.core.config import settings
-from app.databases import Base
-from app.dependencies import get_current_user, get_db_session
+from app.core.config import get_settings
+from app.dependencies import get_current_user
+from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
 from app.models.document import Document
@@ -21,18 +21,12 @@ from app.models.user import User
 from app.services import classify as classify_service
 from app.services import period as period_service
 
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
-
 # ── fixtures ──────────────────────────────────────────────────────────────────
 
 
 @pytest_asyncio.fixture
-async def session_factory():
-    eng = create_async_engine(TEST_DB_URL, echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(eng, expire_on_commit=False)
+async def session_factory(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         session.add_all([
             Account(account_code=100101, account_name="Checking", account_type="Asset",
@@ -47,7 +41,6 @@ async def session_factory():
         ])
         await session.commit()
     yield factory
-    await eng.dispose()
 
 
 @pytest_asyncio.fixture
@@ -238,7 +231,7 @@ async def client(session_factory, monkeypatch):
     async def _mock_user() -> User:
         return User(user_id=uuid.uuid4(), email="test@test.com", hashed_password="", is_active=True)
 
-    app.dependency_overrides[get_db_session] = override_db
+    app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = _mock_user
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", follow_redirects=True) as c:
@@ -370,7 +363,7 @@ def test_classifier_prompt_keeps_merchant_names_and_amounts():
 
 
 def test_classifier_prompt_is_raw_when_the_flag_is_off(monkeypatch):
-    monkeypatch.setattr(settings, "scrub_before_llm", False)
+    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
     prompt = classify_service._format_txn_inputs([_txn_input("VENMO  Zach John New York NY")])
     assert "Zach John" in prompt
 

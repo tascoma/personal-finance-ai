@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, run_classifier
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
@@ -164,7 +164,7 @@ def _format_txn_inputs(inputs: list[TxnInput], keep_terms: Sequence[str] = ()) -
     for t in inputs:
         description = (
             scrub_description(t.description, keep_terms=keep_terms)
-            if settings.scrub_before_llm
+            if get_settings().scrub_before_llm
             else t.description
         )
         lines.append(

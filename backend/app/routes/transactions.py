@@ -5,9 +5,8 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session, get_period_or_404
+from app.dependencies import DbSession, get_current_user, get_period_or_404
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
@@ -28,8 +27,8 @@ router = APIRouter(tags=["transactions"], dependencies=[Depends(get_current_user
 
 @router.get("/periods/{period_id}/transactions", response_model=list[RawTransactionRead])
 async def list_transactions(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
     limit: int | None = Query(default=None, ge=1, description="Max rows to return; omit for all."),
     offset: int = Query(default=0, ge=0),
 ) -> list[RawTransactionRead]:
@@ -47,10 +46,10 @@ async def list_transactions(
 
 @router.post("/periods/{period_id}/transactions", response_model=list[RawTransactionRead], status_code=status.HTTP_201_CREATED)
 async def add_manual_transactions(
+    db: DbSession,
     period_id: uuid.UUID,
     body: ManualTransactionBatch,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> list[RawTransactionRead]:
     if period.status not in ("open", "pending_close"):
         raise HTTPException(status_code=400, detail="Period is not open for new transactions")
@@ -93,9 +92,9 @@ async def add_manual_transactions(
 
 @router.post("/periods/{period_id}/transactions/{txn_id}/approve", response_model=RawTransactionRead)
 async def approve_transaction(
+    db: DbSession,
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> RawTransactionRead:
     txn = await db.get(RawTransaction, txn_id)
     if txn is None or txn.period_id != period_id:
@@ -108,9 +107,9 @@ async def approve_transaction(
 
 @router.post("/periods/{period_id}/transactions/{txn_id}/unapprove", response_model=RawTransactionRead)
 async def unapprove_transaction(
+    db: DbSession,
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> RawTransactionRead:
     txn = await db.get(RawTransaction, txn_id)
     if txn is None or txn.period_id != period_id:
@@ -123,9 +122,9 @@ async def unapprove_transaction(
 
 @router.delete("/periods/{period_id}/transactions/{txn_id}", response_model=OperationResult)
 async def reject_transaction(
+    db: DbSession,
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> OperationResult:
     txn = await db.get(RawTransaction, txn_id)
     if txn is None or txn.period_id != period_id:
@@ -139,8 +138,8 @@ async def reject_transaction(
 
 @router.post("/periods/{period_id}/transactions/approve-all-staged", response_model=CountResult)
 async def approve_all_staged(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     result = await db.execute(
         update(RawTransaction)
@@ -158,8 +157,8 @@ async def approve_all_staged(
 
 @router.post("/periods/{period_id}/transactions/unapprove-all", response_model=CountResult)
 async def unapprove_all(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     result = await db.execute(
         update(RawTransaction)
@@ -177,8 +176,8 @@ async def unapprove_all(
 
 @router.post("/periods/{period_id}/transactions/reject-all-staged", response_model=CountResult)
 async def reject_all_staged(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     staged_ids_result = await db.scalars(
         select(RawTransaction.raw_txn_id).where(
@@ -198,8 +197,8 @@ async def reject_all_staged(
 
 @router.post("/periods/{period_id}/transactions/clear-all", response_model=CountResult)
 async def clear_all_transactions(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> CountResult:
     txn_ids_result = await db.scalars(
         select(RawTransaction.raw_txn_id).where(
@@ -219,10 +218,10 @@ async def clear_all_transactions(
 
 @router.patch("/periods/{period_id}/transactions/{txn_id}/account", response_model=RawTransactionRead)
 async def update_transaction_account(
+    db: DbSession,
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
     body: AccountCodeRequest,
-    db: AsyncSession = Depends(get_db_session),
 ) -> RawTransactionRead:
     txn = await db.get(RawTransaction, txn_id)
     if txn is None or txn.period_id != period_id:

@@ -6,10 +6,9 @@ from decimal import Decimal, InvalidOperation
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents._base import AgentError
-from app.dependencies import get_current_user, get_db_session, get_period_or_404
+from app.dependencies import DbSession, get_current_user, get_period_or_404
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
@@ -39,7 +38,7 @@ router = APIRouter(tags=["periods"], dependencies=[Depends(get_current_user)])
 
 @router.get("/periods", response_model=list[PeriodRead])
 async def list_periods(
-    db: AsyncSession = Depends(get_db_session),
+    db: DbSession,
     limit: int | None = Query(default=None, ge=1, description="Max rows to return; omit for all."),
     offset: int = Query(default=0, ge=0),
 ) -> list[PeriodRead]:
@@ -49,8 +48,8 @@ async def list_periods(
 
 @router.post("/periods", response_model=PeriodRead, status_code=status.HTTP_201_CREATED)
 async def create_period(
+    db: DbSession,
     body: PeriodCreate,
-    db: AsyncSession = Depends(get_db_session),
 ) -> PeriodRead:
     try:
         period = await period_service.create_period(db, year=body.year, month=body.month)
@@ -62,9 +61,9 @@ async def create_period(
 
 @router.get("/periods/{period_id}", response_model=PeriodDetailResponse)
 async def get_period_detail(
+    db: DbSession,
     period_id: uuid.UUID,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> PeriodDetailResponse:
     documents = await document_service.list_documents(db, period_id)
 
@@ -131,11 +130,11 @@ async def get_period_detail(
 
 @router.post("/periods/{period_id}/status", response_model=PeriodRead)
 async def update_period_status(
+    db: DbSession,
     period_id: uuid.UUID,
     body: StatusUpdateRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_session),
 ) -> PeriodRead:
     try:
         period = await period_service.update_status(db, period_id, body.new_status)
@@ -160,8 +159,8 @@ async def update_period_status(
 
 @router.post("/periods/{period_id}/step-back", response_model=PeriodRead)
 async def step_back_period(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> PeriodRead:
     try:
         period = await period_service.step_back(db, period_id)
@@ -173,8 +172,8 @@ async def step_back_period(
 
 @router.post("/periods/{period_id}/reopen", response_model=PeriodRead)
 async def reopen_period(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> PeriodRead:
     try:
         period = await period_service.reopen_period(db, period_id)
@@ -186,8 +185,8 @@ async def reopen_period(
 
 @router.delete("/periods/{period_id}", response_model=OperationResult)
 async def delete_period(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> OperationResult:
     try:
         await period_service.delete_period(db, period_id)
@@ -199,8 +198,8 @@ async def delete_period(
 
 @router.post("/periods/{period_id}/parse", response_model=ParseResult)
 async def parse_all_documents(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> ParseResult:
     results = await parse_service.parse_period(db, period_id)
     errors = [str(err) for err in results.values() if isinstance(err, str)]
@@ -211,8 +210,8 @@ async def parse_all_documents(
 
 @router.post("/periods/{period_id}/orchestrate-parse", response_model=OrchestrationResult)
 async def orchestrate_parse_documents(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> OrchestrationResult:
     try:
         result = await orchestrate_service.orchestrate_parse(db, period_id)
@@ -237,8 +236,8 @@ async def orchestrate_parse_documents(
 
 @router.post("/periods/{period_id}/orchestrate-parse/stream")
 async def orchestrate_parse_stream(
+    db: DbSession,
     period_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session),
 ) -> StreamingResponse:
     """SSE endpoint that streams orchestration progress as newline-delimited JSON events."""
     async def event_generator() -> object:
@@ -253,9 +252,9 @@ async def orchestrate_parse_stream(
 
 @router.post("/periods/{period_id}/balances", response_model=OperationResult)
 async def upsert_balances(
+    db: DbSession,
     period_id: uuid.UUID,
     body: list[StatedBalanceItem],
-    db: AsyncSession = Depends(get_db_session),
 ) -> OperationResult:
     valid_codes = {
         acct.account_code

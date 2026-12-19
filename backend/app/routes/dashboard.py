@@ -2,10 +2,9 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.money import money_str
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.schemas.api_responses import (
     AssetCompositionPoint,
     AssetSeriesPoint,
@@ -35,11 +34,11 @@ def _flow_point(bucket: dashboard_service.MoneyFlowBucket) -> MoneyFlowBucketPoi
 
 @router.get("/dashboard", response_model=DashboardResponse)
 async def get_dashboard(
+    db: DbSession,
     year: int | None = Query(None),
     period_id: uuid.UUID | None = Query(None),
     from_period_id: uuid.UUID | None = Query(None),
     to_period_id: uuid.UUID | None = Query(None),
-    db: AsyncSession = Depends(get_db_session),
 ) -> DashboardResponse:
     data = await dashboard_service.compute_dashboard(
         db,

@@ -5,7 +5,7 @@ from decimal import Decimal
 from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.databases import Base
+from app.models.base import Base
 
 
 class StatedBalance(Base):

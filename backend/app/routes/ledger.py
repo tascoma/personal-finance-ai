@@ -3,9 +3,8 @@ from collections import defaultdict
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -21,7 +20,7 @@ router = APIRouter(tags=["ledger"], dependencies=[Depends(get_current_user)])
 
 @router.get("/ledger", response_model=LedgerResponse)
 async def get_ledger(
-    db: AsyncSession = Depends(get_db_session),
+    db: DbSession,
 ) -> LedgerResponse:
     periods_result = await db.scalars(select(Period).order_by(Period.period_start.desc()))
     periods = list(periods_result.all())

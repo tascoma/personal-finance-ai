@@ -6,7 +6,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.dependencies import get_db_session
+from app.dependencies.db import get_db
 from app.main import app
 from app.models.device_token import DeviceToken
 from app.services import apns as apns_service
@@ -20,7 +20,7 @@ async def auth_client(session_factory):
         async with session_factory() as session:
             yield session
 
-    app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_db] = override_get_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         await client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
@@ -71,7 +71,7 @@ async def test_register_device_token_requires_auth(session_factory):
         async with session_factory() as session:
             yield session
 
-    app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_db] = override_get_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(

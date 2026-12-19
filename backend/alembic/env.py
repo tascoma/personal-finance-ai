@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.models  # noqa: F401 — importing the package registers every table
 from alembic import context
-from app.core.config import settings
-from app.databases import Base
+from app.core.config import get_settings
+from app.databases.session import async_database_url
+from app.models.base import Base
 
 config = context.config
 
@@ -17,10 +18,13 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# The database URL comes from the app's settings (DATABASE_URL), not alembic.ini.
+DATABASE_URL = async_database_url(get_settings().database_url)
+
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=settings.database_url,
+        url=DATABASE_URL,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -37,9 +41,10 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     connectable = create_async_engine(
-        settings.database_url,
+        DATABASE_URL,
         poolclass=pool.NullPool,
-        connect_args=settings.db_connect_args,
+        # Supabase's transaction pooler can't keep prepared statements (see session.py).
+        connect_args={"statement_cache_size": 0},
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

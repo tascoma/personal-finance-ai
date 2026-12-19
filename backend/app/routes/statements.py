@@ -2,9 +2,8 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db_session
+from app.dependencies import DbSession, get_current_user
 from app.schemas.api_responses import (
     BalanceSheetPivotResponse,
     BalanceSheetPivotRowSchema,
@@ -24,7 +23,7 @@ router = APIRouter(tags=["statements"], dependencies=[Depends(get_current_user)]
 
 @router.get("/statements/balance-sheet", response_model=BalanceSheetPivotResponse)
 async def get_balance_sheet_pivot(
-    db: AsyncSession = Depends(get_db_session),
+    db: DbSession,
 ) -> BalanceSheetPivotResponse:
     pivot = await stmt_service.compute_balance_sheet_pivot(db)
 
@@ -58,9 +57,9 @@ async def get_balance_sheet_pivot(
 
 @router.get("/statements/income", response_model=IncomeStatementResponse)
 async def get_income_statement(
+    db: DbSession,
     period_id: uuid.UUID | None = Query(None),
     year: int | None = Query(None),
-    db: AsyncSession = Depends(get_db_session),
 ) -> IncomeStatementResponse:
     period_ids = [period_id] if period_id else None
     if period_id is not None:
@@ -101,9 +100,9 @@ async def get_income_statement(
 
 @router.get("/statements/cashflow", response_model=CashflowStatementResponse)
 async def get_cashflow_statement(
+    db: DbSession,
     period_id: uuid.UUID | None = Query(None),
     year: int | None = Query(None),
-    db: AsyncSession = Depends(get_db_session),
 ) -> CashflowStatementResponse:
     period_ids = [period_id] if period_id else None
     if period_id is not None:

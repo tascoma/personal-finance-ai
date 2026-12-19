@@ -10,7 +10,7 @@ from app.agents.reconciliation import (
     run_reconciliation_agent,
 )
 from app.core.money import ZERO
-from app.dependencies import get_current_user, get_db_session, get_period_or_404
+from app.dependencies import DbSession, get_current_user, get_period_or_404
 from app.models.period import Period
 from app.models.reconciliation import Reconciliation
 from app.schemas.api_responses import (
@@ -103,16 +103,16 @@ async def _build_page(
 
 @router.get("/periods/{period_id}/reconcile", response_model=ReconcilePageResponse)
 async def get_reconcile_page(
+    db: DbSession,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     return await _build_page(db, period)
 
 
 @router.post("/periods/{period_id}/reconcile", response_model=ReconcilePageResponse)
 async def run_reconciliation(
+    db: DbSession,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     try:
         _, balances = await recon_service.run_reconciliation(db, period.period_id)
@@ -123,8 +123,8 @@ async def run_reconciliation(
 
 @router.post("/periods/{period_id}/reconcile/analyze", response_model=ReconcilePageResponse)
 async def analyze_reconciliation(
+    db: DbSession,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     gaps = await recon_service.build_account_gaps(db, period)
 
@@ -144,9 +144,9 @@ async def analyze_reconciliation(
 
 @router.post("/periods/{period_id}/reconcile/post-unrealized", response_model=ReconcilePageResponse)
 async def post_unrealized_gl(
+    db: DbSession,
     body: UnrealizedGlRequest,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     try:
         await recon_service.post_unrealized_gl_targeted(
@@ -159,8 +159,8 @@ async def post_unrealized_gl(
 
 @router.post("/periods/{period_id}/reconcile/post-closing", response_model=ReconcilePageResponse)
 async def post_closing_entries(
+    db: DbSession,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     try:
         await recon_service.post_closing_entries(db, period.period_id)
@@ -171,8 +171,8 @@ async def post_closing_entries(
 
 @router.post("/periods/{period_id}/reconcile/post-equity-rollup", response_model=ReconcilePageResponse)
 async def post_equity_rollup(
+    db: DbSession,
     period: Period = Depends(get_period_or_404),
-    db: AsyncSession = Depends(get_db_session),
 ) -> ReconcilePageResponse:
     try:
         await recon_service.post_equity_rollup(db, period.period_id)

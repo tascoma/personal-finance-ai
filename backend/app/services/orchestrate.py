@@ -36,7 +36,7 @@ from app.agents.orchestrator import (
     OrchestrationPlan,
     run_orchestrator,
 )
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.schemas.orchestrate import OrchestrationResult
@@ -128,7 +128,7 @@ def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> Documen
         )
 
     file_name = document.file_name
-    if settings.scrub_before_llm:
+    if get_settings().scrub_before_llm:
         # Scrub after the peek is already sliced so the regex work stays bounded
         # by PDF_PEEK_CHARS rather than running over the whole document.
         # The read-failure path is scrubbed too: a ParseError message quotes the

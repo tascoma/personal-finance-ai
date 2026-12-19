@@ -3,7 +3,7 @@
 import pytest_asyncio
 from httpx import AsyncClient
 
-from app.core.config import settings
+from app.core.config import get_settings
 
 REGISTER_PAYLOAD = {"email": "test@example.com", "password": "securepassword"}
 LOGIN_PAYLOAD = REGISTER_PAYLOAD
@@ -46,7 +46,7 @@ async def test_register_short_password_returns_422(anon_client: AsyncClient):
 
 async def test_register_returns_404_when_disabled(anon_client: AsyncClient, monkeypatch):
     """Public registration must be closed by default for single-user deployments."""
-    monkeypatch.setattr(settings, "allow_registration", False)
+    monkeypatch.setattr(get_settings(), "allow_registration", False)
     resp = await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
     assert resp.status_code == 404
 
@@ -82,7 +82,7 @@ async def test_login_rate_limited(anon_client: AsyncClient, monkeypatch):
     from app.core.ratelimit import limiter
 
     # Low limit for this test; a fresh storage bucket so prior tests don't count.
-    monkeypatch.setattr(settings, "auth_rate_limit", "3/minute")
+    monkeypatch.setattr(get_settings(), "auth_rate_limit", "3/minute")
     limiter.reset()
 
     await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)

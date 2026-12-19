@@ -6,13 +6,13 @@ Re-running with the same email is rejected; use a different email or update the
 user via SQL if you need to rotate credentials.
 
 Usage (from backend/):
-    uv run python scripts/create_user.py --email you@example.com
+    uv run python -m scripts.create_user --email you@example.com
 
 The password is read from stdin (hidden). Alternatively pass via env:
-    USER_PASSWORD=... uv run python scripts/create_user.py --email you@example.com
+    USER_PASSWORD=... uv run python -m scripts.create_user --email you@example.com
 
 In a Render shell after deploy:
-    cd /app/backend && uv run python scripts/create_user.py --email you@example.com
+    cd /app/backend && uv run python -m scripts.create_user --email you@example.com
 """
 
 from __future__ import annotations
@@ -24,14 +24,14 @@ import logging
 import os
 import sys
 
-from app.databases import AsyncSessionLocal
+from app.databases.session import SessionLocal
 from app.services.auth import AuthError, register_user
 
 logger = logging.getLogger(__name__)
 
 
 async def _create(email: str, password: str) -> None:
-    async with AsyncSessionLocal() as session:
+    async with SessionLocal() as session:
         try:
             user = await register_user(session, email=email, password=password)
         except AuthError as exc:

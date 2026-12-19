@@ -73,27 +73,27 @@ cd backend
 cp .env.example .env
 ```
 
-Fill in `backend/.env`. Get the `DATABASE_URL` from **Supabase → Project Settings → Database → Transaction pooler** (URI tab, port 6543):
+Fill in `backend/.env`. Local development runs on local Postgres 18, which is the default `DATABASE_URL`:
 
 ```env
-APP_ENV=development
-SECRET_KEY=changeme                  # must be a strong random value in production
-DATABASE_URL=postgresql+asyncpg://postgres.YOUR_PROJECT_REF:YOUR_PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres
+DATABASE_URL=postgresql://localhost:5432/finance
 PYDANTIC_AI_GATEWAY_API_KEY=your-gateway-key
 LOGFIRE_TOKEN=                       # optional; blank turns tracing off
-ALLOWED_ORIGINS=http://localhost:5173
-ACCESS_TOKEN_EXPIRE_MINUTES=60       # optional, default 60
-REFRESH_TOKEN_EXPIRE_DAYS=30         # optional, default 30
 ```
 
-### 3. Apply database migrations
+Staging and prod are separate Supabase projects; their `DATABASE_URL`s are set on Render.
+
+### 3. Create the database
 
 ```bash
+brew install postgresql@18 && brew services start postgresql@18
+createdb finance && createdb finance_test
 cd backend
 uv run alembic upgrade head
+uv run python -m scripts.seed_accounts
 ```
 
-This creates all tables in your Supabase database. Run this once on first setup and after pulling any schema changes.
+Run `alembic upgrade head` again after pulling any schema changes. The seed script is safe to rerun. Tests use `finance_test` and skip the database tests when Postgres isn't running.
 
 ### 4. Run the backend
 
@@ -144,7 +144,7 @@ See [`ios/README.md`](ios/README.md) for the auth/cookie flow, the `@DecimalStri
 
 ### 7. Run tests
 
-Tests use an in-memory SQLite database and do not require a live PostgreSQL connection:
+Tests run on the local `finance_test` Postgres database (or `TEST_DATABASE_URL`); the database tests are skipped when Postgres isn't running:
 
 ```bash
 cd backend
@@ -314,7 +314,7 @@ personal-finance-ai/
 │   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation) + shared _base.py factory
 │   │   └── services/            # Business logic layer (auth, …)
 │   ├── scripts/                 # One-off operational/diagnostic scripts
-│   ├── tests/                   # pytest suite (SQLite in-memory)
+│   ├── tests/                   # pytest suite (Postgres finance_test)
 │   ├── logs/                    # Runtime logs (gitignored)
 │   ├── uploads/                 # Uploaded documents (gitignored)
 │   ├── .env                     # Local secrets (gitignored)

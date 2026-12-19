@@ -7,7 +7,7 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -30,27 +30,27 @@ def verify_password(plain: str, hashed: str) -> bool:
 def _make_token(data: dict, expires_delta: timedelta) -> str:
     payload = data.copy()
     payload["exp"] = datetime.now(UTC) + expires_delta
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm)
+    return jwt.encode(payload, get_settings().secret_key, algorithm=get_settings().jwt_algorithm)
 
 
 def create_access_token(user_id: uuid.UUID) -> str:
     return _make_token(
         {"sub": str(user_id), "type": "access"},
-        timedelta(minutes=settings.access_token_expire_minutes),
+        timedelta(minutes=get_settings().access_token_expire_minutes),
     )
 
 
 def create_refresh_token(user_id: uuid.UUID, token_version: int) -> str:
     return _make_token(
         {"sub": str(user_id), "type": "refresh", "ver": token_version},
-        timedelta(days=settings.refresh_token_expire_days),
+        timedelta(days=get_settings().refresh_token_expire_days),
     )
 
 
 def _decode_jwt(token: str) -> dict:
     """Decode and validate JWT signature/expiry; return raw payload."""
     try:
-        return jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
+        return jwt.decode(token, get_settings().secret_key, algorithms=[get_settings().jwt_algorithm])
     except JWTError as exc:
         raise ValueError(f"Invalid token: {exc}") from exc
 
