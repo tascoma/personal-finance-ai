@@ -2,7 +2,7 @@
 
 DISPLAY_NAME = Finance AI (Stage)
 
-API_BASE_URL = https:/$()/personal-finance-agent-1-tqet.onrender.com
+API_BASE_URL = https:/$()/personal-finance-ai-backend-stage.onrender.com
 APNS_SANDBOX = YES
 
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = STAGING

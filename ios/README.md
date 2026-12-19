@@ -20,8 +20,8 @@ In Xcode, pick a scheme from the toolbar:
 | Scheme  | Backend                                                  |
 | ------- | -------------------------------------------------------- |
 | Debug   | `http://127.0.0.1:8000` (run the backend locally)        |
-| Staging | `https://personal-finance-agent-1-tqet.onrender.com`     |
-| Release | `https://personal-finance-agent-ipuu.onrender.com`       |
+| Staging | `https://personal-finance-ai-backend-stage.onrender.com`     |
+| Release | `https://personal-finance-ai-backend-prod.onrender.com`       |
 
 Set your Apple developer team in Xcode → target → Signing & Capabilities. The xcconfig leaves `DEVELOPMENT_TEAM` blank so this file stays portable.
 

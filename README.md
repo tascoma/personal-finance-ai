@@ -31,8 +31,8 @@ External services this app depends on:
 
 - **GitHub** (`tascoma/personal-finance-ai`) — source repository. GitHub Actions runs CI on every pull request and every push to `main`.
 - **Render** — a native Python backend (no Docker) and a static frontend site per environment, all in `oregon`, declared in [`render.yaml`](render.yaml). See [Deployment](#deployment).
-  - **Staging** — backend `personal-finance-ai-stage` at https://personal-finance-agent-1-tqet.onrender.com, frontend `personal-finance-ai-frontend-stage`
-  - **Production** — backend `personal-finance-ai` at https://personal-finance-agent-ipuu.onrender.com, frontend `personal-finance-ai-frontend`
+  - **Staging** — backend `personal-finance-ai-backend-stage` at https://personal-finance-ai-backend-stage.onrender.com, frontend `personal-finance-ai-frontend-stage`
+  - **Production** — backend `personal-finance-ai-backend-prod` at https://personal-finance-ai-backend-prod.onrender.com, frontend `personal-finance-ai-frontend-prod`
 - **Supabase** — managed PostgreSQL accessed via `asyncpg`; schema managed by Alembic (not Supabase's UI). Two databases via Pro-plan branching:
   - **Prod project** — the persistent main branch; the Render prod service and local `.env` connect here
   - **Stage branch** — persistent; the Render staging backend connects here. Migrations reach it when `main` deploys to staging, and reach prod when that commit is released
@@ -137,8 +137,8 @@ Pick a scheme in Xcode to choose which backend to talk to:
 | Scheme  | Backend |
 | ------- | ------- |
 | Debug   | `http://127.0.0.1:8000` (run the backend locally) |
-| Staging | https://personal-finance-agent-1-tqet.onrender.com |
-| Release | https://personal-finance-agent-ipuu.onrender.com |
+| Staging | https://personal-finance-ai-backend-stage.onrender.com |
+| Release | https://personal-finance-ai-backend-prod.onrender.com |
 
 See [`ios/README.md`](ios/README.md) for the auth/cookie flow, the `@DecimalString` property wrappers used to round-trip backend money, widget setup, and push notification configuration.
 
