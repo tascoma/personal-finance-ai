@@ -16,7 +16,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
-from app.services.scrub import scrub_descriptions_for_prompt
+from app.services import scrub
 
 LEDGER_LIMIT = 200
 
@@ -40,13 +40,13 @@ class UnpostedTransaction:
 
 
 async def _scrub_for_account(
-    db: AsyncSession, account_code: int, texts: list[str], context: str
+    db: AsyncSession, account_code: int, texts: list[str]
 ) -> list[str]:
     # Descriptions derive from statement text and carry the same identifiers. The account
     # name is a keep_term: it comes from the chart of accounts, and the agent needs it.
     account = await db.get(Account, account_code)
     keep = [account.account_name] if account else []
-    return scrub_descriptions_for_prompt(texts, keep_terms=keep, context=context)
+    return [scrub.for_llm(t, "description", keep_terms=keep)[0] for t in texts]
 
 
 async def account_ledger_lines(
@@ -72,7 +72,7 @@ async def account_ledger_lines(
         )
     ).all()
     descriptions = await _scrub_for_account(
-        db, account_code, [r.description for r in rows], "reconciliation ledger lines"
+        db, account_code, [r.description for r in rows]
     )
     return [
         LedgerLine(r.entry_date, d, r.source_type, r.debit_amount, r.credit_amount)
@@ -98,7 +98,7 @@ async def account_unposted_transactions(
         )
     ).all()
     descriptions = await _scrub_for_account(
-        db, account_code, [r.description for r in rows], "reconciliation unposted transactions"
+        db, account_code, [r.description for r in rows]
     )
     return [
         UnpostedTransaction(r.txn_date, d, r.amount, r.status, r.is_duplicate)

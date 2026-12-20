@@ -61,10 +61,6 @@ class Settings(BaseSettings):
     # literally. Empty means pattern rules only.
     pii_identity_terms: str = ""
 
-    # Escape hatch. Set false only to diagnose an extraction regression caused by
-    # over-redaction — it sends raw statement text to the model.
-    scrub_before_llm: bool = True
-
     @property
     def pii_identity_term_list(self) -> list[str]:
         return [t.strip() for t in self.pii_identity_terms.split(",") if t.strip()]

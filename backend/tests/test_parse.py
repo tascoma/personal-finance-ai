@@ -517,20 +517,6 @@ async def test_chart_of_accounts_names_survive_the_scrub(
     assert "1234567890" not in prompt
 
 
-async def test_scrub_before_llm_false_sends_raw_text(
-    session_factory, statement_pdf_document, monkeypatch
-):
-    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT)
-    extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
-    stub_agent(monkeypatch, statement_agent, extractor)
-
-    async with session_factory() as session:
-        await parse_service.parse_document(session, statement_pdf_document.document_id)
-
-    assert extractor.await_args.args[0] == RAW_STATEMENT_TEXT
-
-
 async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, monkeypatch):
     monkeypatch.setattr(
         parse_service, "extract_pdf_text", lambda data, name: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"

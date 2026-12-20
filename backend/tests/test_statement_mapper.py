@@ -9,7 +9,6 @@ from decimal import Decimal
 import pytest
 
 from app.agents.schema_mapper import schema_mapper_agent
-from app.core.config import get_settings
 from app.services import statement_mapper
 from app.services.file_readers import ParseError
 from app.services.statement_mapper import (
@@ -415,17 +414,3 @@ async def test_xlsx_falls_back_to_the_agent_too(monkeypatch):
     txns, used_llm = await statement_mapper.xlsx_to_transactions_async(rows)
     assert used_llm is True
     assert txns[0].amount == Decimal("-54.20")
-
-
-async def test_schema_prompt_is_raw_when_the_flag_is_off(monkeypatch):
-    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    seen = stub_schema_mapper(
-        monkeypatch,
-        date_column="Fecha",
-        description_columns=["Concepto"],
-        debit_column="Cargo",
-        credit_column="Abono",
-    )
-    rows = [{"Numero de Cuenta": "21229022", **FOREIGN_ROWS[0]}]
-    await statement_mapper.csv_to_transactions_async(rows)
-    assert "21229022" in seen["prompt"]

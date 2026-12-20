@@ -32,12 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import AGENT_MODEL, AgentError, get_model
 from app.agents.router import AccountChoice, DocumentDigest, RoutingPlan, router_agent
-from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.schemas.orchestrate import OrchestrationResult
 from app.services import classify as classify_service
 from app.services import parse as parse_service
+from app.services import scrub
 from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
@@ -45,7 +45,7 @@ from app.services.file_readers import (
     extract_pdf_text,
     extract_xlsx_rows,
 )
-from app.services.scrub import redact_columns, scrub_description, scrub_text
+from app.services.scrub import redact_columns
 
 logger = logging.getLogger(__name__)
 
@@ -128,22 +128,20 @@ async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> D
             len(peek),
         )
 
-    file_name = document.file_name
-    if get_settings().scrub_before_llm:
-        # Scrub after the peek is already sliced so the regex work stays bounded
-        # by PDF_PEEK_CHARS rather than running over the whole document.
-        # The read-failure path is scrubbed too: a ParseError message quotes the
-        # file name, and an upload called "Tony Scoma Statement 1234567890.pdf"
-        # would otherwise reach the prompt twice over.
-        peek, report = scrub_text(peek, keep_terms=keep_terms)
-        # A filename like "Tony Scoma Statement.pdf" leaks through the digest too,
-        # while "Credit Card - 6120_04-01-2026.csv" keeps its useful last-4.
-        file_name = scrub_description(file_name, keep_terms=keep_terms)
-        logger.info(
-            "Scrubbed digest peek for document %s: %s",
-            document.document_id,
-            report.summary(),
-        )
+    # Scrub after the peek is already sliced so the regex work stays bounded
+    # by PDF_PEEK_CHARS rather than running over the whole document.
+    # The read-failure path is scrubbed too: a ParseError message quotes the
+    # file name, and an upload called "Jane Doe Statement 1234567890.pdf"
+    # would otherwise reach the prompt twice over.
+    peek, report = scrub.for_llm(peek, "document", keep_terms=keep_terms)
+    # A filename like "Jane Doe Statement.pdf" leaks through the digest too,
+    # while "Credit Card - 6120_04-01-2026.csv" keeps its useful last-4.
+    file_name, _ = scrub.for_llm(document.file_name, "description", keep_terms=keep_terms)
+    logger.info(
+        "Scrubbed digest peek for document %s: %s",
+        document.document_id,
+        report.summary(),
+    )
 
     return DocumentDigest(
         document_id=document.document_id,

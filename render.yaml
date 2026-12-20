@@ -39,8 +39,6 @@ projects:
               # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
               - key: PII_IDENTITY_TERMS
                 sync: false
-              - key: SCRUB_BEFORE_LLM
-                value: "true"
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
@@ -128,8 +126,6 @@ projects:
                 sync: false
               - key: PII_IDENTITY_TERMS
                 sync: false
-              - key: SCRUB_BEFORE_LLM
-                value: "true"
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false

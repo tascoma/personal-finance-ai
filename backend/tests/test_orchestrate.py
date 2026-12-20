@@ -435,14 +435,6 @@ async def test_digest_file_name_is_scrubbed_but_keeps_its_last4(store, monkeypat
     assert "6120" in digest.file_name
 
 
-async def test_digest_is_not_scrubbed_when_the_flag_is_off(store, monkeypatch):
-    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    digest = await _digest_for(
-        store, "bank.csv", "Date,Description,Amount\n1/2/26,REF 88293847192830429,1\n"
-    )
-    assert "88293847192830429" in digest.content_peek
-
-
 NEW_FORMAT_CSV = (
     "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance\n"
     '"{acct}",7/30/2026,1042,"WAL-MART ASSOCS. PAYROLL",,2541.90,Posted,\n'
