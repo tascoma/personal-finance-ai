@@ -16,8 +16,8 @@ const MONTHS = ['January','February','March','April','May','June','July','August
 export default function PeriodsListPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const [year, setYear] = useState<string>(String(new Date().getFullYear()))
-  const [month, setMonth] = useState<string>(String(new Date().getMonth() + 1))
+  const [year, setYear] = useState(() => String(new Date().getFullYear()))
+  const [month, setMonth] = useState(() => String(new Date().getMonth() + 1))
   const [error, setError] = useState<string | null>(null)
 
   const { data: periods = [], isLoading } = useQuery({

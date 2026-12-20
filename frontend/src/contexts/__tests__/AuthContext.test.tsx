@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import type { Session } from '@supabase/supabase-js'
-import { AuthProvider, useAuth } from '../AuthContext'
+import { AuthProvider } from '../AuthContext'
+import { useAuth } from '../useAuth'
 
 type Listener = (event: string, session: Session | null) => void
 let listener: Listener | null = null

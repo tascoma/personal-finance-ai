@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useCallback } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchPeriodDetail, updatePeriodStatus, stepBackPeriod, reopenPeriod, deletePeriod, orchestrateParse, saveBalances } from '../api/periods'
@@ -15,7 +15,7 @@ import Tabs from '../components/Tabs'
 import SvgIcon from '../components/SvgIcon'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useConfirm } from '../hooks/useConfirm'
-import { useToast } from '../contexts/ToastContext'
+import { useToast } from '../contexts/useToast'
 import JournalPage from './JournalPage'
 import ReconcilePage from './ReconcilePage'
 import { fmtPeriod, fmtStatus } from '../utils/format'
@@ -69,14 +69,13 @@ export default function PeriodDetailPage() {
     enabled: !!periodId,
   })
 
-  useEffect(() => {
-    if (data && !balancesInitialized) {
-      const init: Record<number, string> = {}
-      data.balance_accounts.forEach((a) => { init[a.account_code] = data.stated_balances[a.account_code] ?? '' })
-      setBalances(init)
-      setBalancesInitialized(true)
-    }
-  }, [data, balancesInitialized])
+  // Fill the balance inputs once, from the first load.
+  if (data && !balancesInitialized) {
+    const init: Record<number, string> = {}
+    data.balance_accounts.forEach((a) => { init[a.account_code] = data.stated_balances[a.account_code] ?? '' })
+    setBalances(init)
+    setBalancesInitialized(true)
+  }
 
   const period = data?.period
   const canEdit = period ? EDITABLE(period.status) : false

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import { ToastProvider, useToast } from '../ToastContext'
+import { ToastProvider } from '../ToastContext'
+import { useToast } from '../useToast'
 
 function Trigger() {
   const toast = useToast()
