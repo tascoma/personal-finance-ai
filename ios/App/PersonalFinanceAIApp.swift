@@ -23,6 +23,7 @@ struct PersonalFinanceAIApp: App {
                 .onAppear {
                     appDelegate.pushController = env.push
                 }
+                .task { await env.auth.observe() }
         }
     }
 }

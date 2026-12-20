@@ -4,25 +4,14 @@ struct Endpoint {
     let method: String
     let path: String
     let body: Data?
-    let requiresAuth: Bool
 
-    private init(method: String, path: String, body: Data? = nil, requiresAuth: Bool) {
+    private init(method: String, path: String, body: Data? = nil) {
         self.method = method
         self.path = path
         self.body = body
-        self.requiresAuth = requiresAuth
     }
 
-    static func login(email: String, password: String) -> Endpoint {
-        struct Body: Encodable { let email: String; let password: String }
-        let body = try? JSONEncoder.api().encode(Body(email: email, password: password))
-        return Endpoint(method: "POST", path: "/auth/login", body: body, requiresAuth: false)
-    }
-
-    static let refresh = Endpoint(method: "POST", path: "/auth/refresh", requiresAuth: false)
-    static let logout = Endpoint(method: "POST", path: "/auth/logout", requiresAuth: false)
-    static let me = Endpoint(method: "GET", path: "/auth/me", requiresAuth: true)
-    static let periods = Endpoint(method: "GET", path: "/periods", requiresAuth: true)
+    static let periods = Endpoint(method: "GET", path: "/periods")
 
     static func dashboard(
         year: Int? = nil,
@@ -36,11 +25,11 @@ struct Endpoint {
         if let from = fromPeriodId { query.append("from_period_id=\(from.uuidString.lowercased())") }
         if let to = toPeriodId { query.append("to_period_id=\(to.uuidString.lowercased())") }
         let suffix = query.isEmpty ? "" : "?\(query.joined(separator: "&"))"
-        return Endpoint(method: "GET", path: "/dashboard\(suffix)", requiresAuth: true)
+        return Endpoint(method: "GET", path: "/dashboard\(suffix)")
     }
 
     static let balanceSheet = Endpoint(
-        method: "GET", path: "/statements/balance-sheet", requiresAuth: true
+        method: "GET", path: "/statements/balance-sheet"
     )
 
     /// `periodId` takes precedence over `year` — the backend ignores `year` when a
@@ -53,12 +42,12 @@ struct Endpoint {
 
     static func incomeStatement(periodId: UUID? = nil, year: Int? = nil) -> Endpoint {
         let suffix = statementQuery(periodId: periodId, year: year)
-        return Endpoint(method: "GET", path: "/statements/income\(suffix)", requiresAuth: true)
+        return Endpoint(method: "GET", path: "/statements/income\(suffix)")
     }
 
     static func cashflowStatement(periodId: UUID? = nil, year: Int? = nil) -> Endpoint {
         let suffix = statementQuery(periodId: periodId, year: year)
-        return Endpoint(method: "GET", path: "/statements/cashflow\(suffix)", requiresAuth: true)
+        return Endpoint(method: "GET", path: "/statements/cashflow\(suffix)")
     }
 
     static func registerDeviceToken(apnsToken: String, bundleId: String) -> Endpoint {
@@ -67,18 +56,17 @@ struct Endpoint {
             let bundle_id: String
         }
         let body = try? JSONEncoder.api().encode(Body(apns_token: apnsToken, bundle_id: bundleId))
-        return Endpoint(method: "POST", path: "/auth/device-tokens", body: body, requiresAuth: true)
+        return Endpoint(method: "POST", path: "/device-tokens", body: body)
     }
 
     static func deleteDeviceToken(apnsToken: String) -> Endpoint {
-        Endpoint(method: "DELETE", path: "/auth/device-tokens/\(apnsToken)", requiresAuth: true)
+        Endpoint(method: "DELETE", path: "/device-tokens/\(apnsToken)")
     }
 
     func urlRequest(baseURL: URL) -> URLRequest {
         let fullURL = URL(string: baseURL.absoluteString + path) ?? baseURL
         var req = URLRequest(url: fullURL)
         req.httpMethod = method
-        req.httpShouldHandleCookies = true
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body = body {
             req.httpBody = body

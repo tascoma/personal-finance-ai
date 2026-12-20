@@ -10,7 +10,7 @@ struct SignOutMenuButton: View {
 
     var body: some View {
         Menu {
-            if let email = env.auth.currentUser?.email {
+            if let email = env.auth.email {
                 Text(email)
             }
 
@@ -71,10 +71,9 @@ struct SignOutMenuButton: View {
         // device. Best-effort — backend will also delete dead tokens on
         // APNs 410 responses.
         await env.push.deregisterCurrentToken()
-        try? await env.api.perform(.logout)
         LoginViewModel.clearSavedCredentials()
         // Disable biometric on sign-out so the next user must opt in explicitly.
         env.biometric.disable()
-        env.auth.clear()
+        await env.auth.signOut()
     }
 }

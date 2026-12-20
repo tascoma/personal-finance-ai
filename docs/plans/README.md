@@ -8,7 +8,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Render services](render-services.md) | In progress (Blueprint adopted; prod settings at the auth release, iOS builds left) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
 | [Document storage](document-storage.md) | In progress (deployed; staging check left) |
-| [Supabase Auth](supabase-auth.md) | In progress (backend and web on `feat/supabase-auth`; users, iOS and Render left) |
+| [Supabase Auth](supabase-auth.md) | In progress (backend and web on staging; iOS on `feat/ios-supabase-auth`; prod user, prod Render and release left) |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -64,7 +64,8 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [ ] Prod: sign-ups off, one user (signing key already ES256)
 - [x] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
 - [x] Web: `supabase-js`, `LoginPage`, `AuthProvider`; add `frontend/.env.example` and `.env.local`
-- [ ] iOS: `supabase-swift`, `AuthModel`, `/api` paths
+- [x] iOS: `supabase-swift`, `AuthModel`, `/api` paths
+- [x] iOS: sign in and load the dashboard (simulator, Debug build: local backend, staging Supabase; 2026-12-19)
 - [x] Render staging: `VITE_SUPABASE_*` on the frontend, health check `/api/health`
 - [ ] Render prod: `VITE_SUPABASE_*` on the frontend, health check `/api/health`; both backends: drop `--workers 1`
 - [ ] Release staging, then prod with a new iOS build

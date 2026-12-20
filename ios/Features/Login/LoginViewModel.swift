@@ -9,8 +9,7 @@ final class LoginViewModel {
     var isSubmitting: Bool = false
     var errorMessage: String?
 
-    private let api: APIClient
-    private let auth: AuthStore
+    private let auth: AuthModel
 
     private enum Keys {
         static let email = "saved_email"
@@ -19,12 +18,11 @@ final class LoginViewModel {
         static let legacyPassword = "saved_password"
     }
 
-    init(api: APIClient, auth: AuthStore) {
-        self.api = api
+    init(auth: AuthModel) {
         self.auth = auth
         self.email = KeychainBridge.string(forKey: Keys.email) ?? ""
         // The password is deliberately not restored. Session resumption is the
-        // refresh cookie's job (see RootView.beginBootstrap), and prefilling a
+        // Supabase session's job (see AuthModel), and prefilling a
         // SecureField meant a device whose owner declined Face ID — the default —
         // opened straight to a filled password and a live Sign In button.
         KeychainBridge.delete(forKey: Keys.legacyPassword)
@@ -46,17 +44,9 @@ final class LoginViewModel {
         defer { isSubmitting = false }
 
         do {
-            let token = try await api.perform(
-                .login(email: email, password: password),
-                as: TokenResponse.self
-            )
+            // On success AuthModel sees the new session and RootView replaces this form.
+            try await auth.signIn(email: email, password: password)
             KeychainBridge.setString(email, forKey: Keys.email)
-            auth.setSession(token: token.accessToken)
-            let user = try await api.perform(.me, as: User.self)
-            auth.currentUser = user
-            auth.pendingBiometricOptIn = true
-        } catch let err as APIError {
-            errorMessage = err.errorDescription
         } catch {
             errorMessage = error.localizedDescription
         }

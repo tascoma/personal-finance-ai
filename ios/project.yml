@@ -18,6 +18,11 @@ configFiles:
   Staging: Config/Staging.xcconfig
   Release: Config/Release.xcconfig
 
+packages:
+  Supabase:
+    url: https://github.com/supabase/supabase-swift
+    from: "2.0.0"
+
 settings:
   base:
     SWIFT_VERSION: "5.9"
@@ -62,6 +67,8 @@ targets:
         CFBundleDisplayName: $(DISPLAY_NAME)
         UILaunchScreen: {}
         API_BASE_URL: $(API_BASE_URL)
+        SUPABASE_URL: $(SUPABASE_URL)
+        SUPABASE_PUBLISHABLE_KEY: $(SUPABASE_PUBLISHABLE_KEY)
         APNS_SANDBOX: $(APNS_SANDBOX)
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -89,6 +96,8 @@ targets:
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIconStage
     dependencies:
       - target: PersonalFinanceWidget
+      - package: Supabase
+        product: Auth
 
   PersonalFinanceWidget:
     type: app-extension
@@ -131,6 +140,8 @@ targets:
     sources:
       - Tests
       - path: Core/Networking/JSONCoding.swift
+        group: Core/Networking
+      - path: Core/Networking/Endpoint.swift
         group: Core/Networking
       - path: Core/Models/Statements.swift
         group: Core/Models

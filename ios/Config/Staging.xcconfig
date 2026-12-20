@@ -6,3 +6,8 @@ API_BASE_URL = https:/$()/personal-finance-ai-backend-stage.onrender.com
 APNS_SANDBOX = YES
 
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = STAGING
+
+// Supabase Auth: the staging project. Both values are public (they ship in the app);
+// never put a secret or service_role key here.
+SUPABASE_URL = https:/$()/aeuagjidcqhnestjlaxk.supabase.co
+SUPABASE_PUBLISHABLE_KEY = sb_publishable_fbPRa_zipK-Qcsb27-2BQA_jHFB2_P8

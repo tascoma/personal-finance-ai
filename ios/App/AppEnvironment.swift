@@ -1,49 +1,50 @@
+import Auth
 import Foundation
 import Observation
 
 @MainActor
 @Observable
 final class AppEnvironment {
-    let baseURL: URL
-    let session: URLSession
-    let auth: AuthStore
-    let refresher: TokenRefresher
+    let auth: AuthModel
     let api: APIClient
     let biometric: BiometricController
     let push: PushNotificationsController
 
     init() {
-        self.baseURL = AppEnvironment.loadBaseURL()
-
         let config = URLSessionConfiguration.default
-        config.httpShouldSetCookies = true
-        config.httpCookieAcceptPolicy = .always
-        config.httpCookieStorage = HTTPCookieStorage.shared
         config.timeoutIntervalForRequest = 90
-        self.session = URLSession(configuration: config)
+        let session = URLSession(configuration: config)
 
-        let auth = AuthStore()
-        let refresher = TokenRefresher()
-        self.auth = auth
-        self.refresher = refresher
-        self.api = APIClient(baseURL: baseURL, session: session, auth: auth, refresher: refresher)
+        // Values come from Config/<configuration>.xcconfig through Info.plist.
+        // All three are public: they ship inside the app.
+        let authClient = AuthClient(
+            url: Self.url("SUPABASE_URL").appending(path: "auth/v1"),
+            headers: ["apikey": Self.string("SUPABASE_PUBLISHABLE_KEY")],
+            localStorage: KeychainLocalStorage(),
+            logger: nil
+        )
+        self.auth = AuthModel(client: authClient)
+        self.api = APIClient(
+            baseURL: Self.url("API_BASE_URL").appending(path: "api"),
+            session: session,
+            auth: authClient
+        )
         self.biometric = BiometricController()
         self.push = PushNotificationsController()
         self.push.configure(api: self.api)
     }
 
-    private static func loadBaseURL() -> URL {
-        let raw = (Bundle.main.object(forInfoDictionaryKey: "API_BASE_URL") as? String) ?? ""
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        let fallback = "http://127.0.0.1:8000"
-        let source = trimmed.isEmpty ? fallback : (trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed)
-        if let url = URL(string: source + "/api/v1"), url.scheme != nil, url.host != nil {
-            return url
+    private static func string(_ key: String) -> String {
+        let value = (Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { fatalError("\(key) is missing from the xcconfig.") }
+        return value
+    }
+
+    private static func url(_ key: String) -> URL {
+        guard let url = URL(string: string(key)), url.scheme != nil, url.host != nil else {
+            fatalError("\(key) isn't a valid URL.")
         }
-        // Fall back rather than fatalError: a typo in Release.xcconfig would
-        // otherwise ship a crash-on-launch to the App Store, and the local
-        // fallback above is already the sane default for a malformed value.
-        assertionFailure("Invalid API_BASE_URL: '\(raw)' (resolved to '\(source)')")
-        return URL(string: fallback + "/api/v1")!
+        return url
     }
 }

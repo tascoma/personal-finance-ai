@@ -2,3 +2,8 @@
 
 API_BASE_URL = https:/$()/personal-finance-ai-backend-prod.onrender.com
 APNS_SANDBOX = NO
+
+// Supabase Auth: the prod project. Both values are public (they ship in the app);
+// never put a secret or service_role key here.
+SUPABASE_URL = https:/$()/bupibumcqijqpsqisslg.supabase.co
+SUPABASE_PUBLISHABLE_KEY = sb_publishable_cpIbvo5evPqfor3Lcvs7aA_et1MFn0K
