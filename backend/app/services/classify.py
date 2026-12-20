@@ -4,17 +4,18 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, classifier_agent
+from app.agents.deps import ClassifierDeps
 from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
+from app.services import history as history_service
 from app.services import scrub
 from app.services import term as term_service
-from app.services.parse import normalize_description
 from app.services.scrub import PrivateTerm
 
 logger = logging.getLogger(__name__)
@@ -63,13 +64,15 @@ async def classify_period(
         t for t in candidates
         if t.document_id in docs_by_id and docs_by_id[t.document_id].document_type != "paystub"
     ]
-    history = await _history_matches(db, period_id, statement_txns, set(accounts_by_code))
+    keep_terms = [a.account_name for a in all_accounts if a.account_name]
+    redact_terms = await term_service.load(db)
+    history = await history_service.load(db, period_id, keep_terms, redact_terms)
 
     matched = 0
     txn_inputs: list[TxnInput] = []
     eligible: list[RawTransaction] = []
     for txn in statement_txns:
-        code = history.get(normalize_description(txn.description))
+        code = history.single_account(txn.description)
         if code is not None:
             txn.suggested_account_code = code
             txn.classifier_confidence = HISTORY_CONFIDENCE
@@ -96,8 +99,7 @@ async def classify_period(
         return matched
 
     coa_table = _build_coa_table(all_accounts)
-    keep_terms = [a.account_name for a in all_accounts if a.account_name]
-    redact_terms = await term_service.load(db)
+    deps = ClassifierDeps(history=history)
     eligible_by_short_id: dict[str, RawTransaction] = {
         t.raw_txn_id.hex[:8]: t for t in eligible
     }
@@ -127,7 +129,9 @@ async def classify_period(
                 period_id,
             )
             try:
-                result = await classifier_agent.run(user_prompt, model=get_model(AGENT_MODEL))
+                result = await classifier_agent.run(
+                    user_prompt, model=get_model(AGENT_MODEL), deps=deps
+                )
             except Exception as exc:
                 logger.exception(
                     "Classifier agent call failed for period %s (batch %d/%d)",
@@ -167,36 +171,6 @@ async def classify_period(
     await db.flush()
     logger.info("Classified %d transactions in period %s", updated, period_id)
     return updated
-
-
-async def _history_matches(
-    db: AsyncSession,
-    period_id: uuid.UUID,
-    txns: Sequence[RawTransaction],
-    valid_codes: set[int],
-) -> dict[str, int]:
-    """Normalized description → account, for descriptions posted in other periods
-    always to the same account. A description posted to two accounts is left out.
-    """
-    wanted = {normalize_description(t.description) for t in txns}
-    if not wanted:
-        return {}
-    # The SQL twin of `parse.normalize_description`: collapse whitespace, trim, lowercase.
-    normalized = func.lower(
-        func.trim(func.regexp_replace(RawTransaction.description, r"\s+", " ", "g"))
-    )
-    rows = await db.execute(
-        select(normalized, func.min(RawTransaction.suggested_account_code))
-        .where(
-            RawTransaction.status == "posted",
-            RawTransaction.period_id != period_id,
-            RawTransaction.suggested_account_code.is_not(None),
-            normalized.in_(wanted),
-        )
-        .group_by(normalized)
-        .having(func.count(func.distinct(RawTransaction.suggested_account_code)) == 1)
-    )
-    return {desc: code for desc, code in rows.all() if code in valid_codes}
 
 
 def _build_coa_table(accounts: Sequence[Account]) -> str:

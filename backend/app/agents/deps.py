@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.history import History
+
 
 @dataclass(frozen=True)
 class PeriodDeps:
@@ -17,3 +19,10 @@ class PeriodDeps:
     db: AsyncSession
     # The period being worked on. Filter every query a tool makes by it.
     period_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class ClassifierDeps:
+    # Posted history, loaded and scrubbed once per run. Data, not a session: the classifier's
+    # batches run concurrently, and an `AsyncSession` can't be shared between tasks.
+    history: History

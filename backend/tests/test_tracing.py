@@ -11,11 +11,14 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from app.agents.classifier import classifier_agent
+from app.agents.deps import ClassifierDeps
 from app.core import config
 from app.core.config import Settings
 from app.core.tracing import setup_tracing
+from app.services.history import History
 
 SECRET = "98765"
+DEPS = ClassifierDeps(history=History())
 
 
 @pytest.fixture
@@ -40,7 +43,7 @@ def spans_text(traces: InMemorySpanExporter) -> str:
 
 
 async def test_traces_show_the_run_but_not_the_content(traces):
-    await classifier_agent.run(f"Account ending {SECRET}, coffee $4.50", model=TestModel())
+    await classifier_agent.run(f"Account ending {SECRET}, coffee $4.50", model=TestModel(call_tools=[]), deps=DEPS)
     names = [s.name for s in traces.get_finished_spans()]
     assert any(n.startswith("invoke_agent") for n in names)
     assert any(n.startswith("chat ") for n in names)  # the model request
@@ -60,7 +63,7 @@ def bad_output(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 @pytest.mark.parametrize("reply", [fail, bad_output])
 async def test_failed_runs_leave_out_the_content_too(traces, reply):
     with pytest.raises(Exception):  # noqa: B017 — either failure will do
-        await classifier_agent.run(f"Account ending {SECRET}", model=FunctionModel(reply))
+        await classifier_agent.run(f"Account ending {SECRET}", model=FunctionModel(reply), deps=DEPS)
     spans = traces.get_finished_spans()
     assert any(event.name == "exception" for s in spans for event in s.events)
     assert SECRET not in spans_text(traces)

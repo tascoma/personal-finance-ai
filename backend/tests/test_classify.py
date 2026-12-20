@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion, classifier_agent
@@ -17,6 +19,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
+from app.services import history as history_service
 from app.services import period as period_service
 from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
@@ -537,3 +540,101 @@ async def test_classify_ignores_unposted_history(session_factory, statement_doc,
         await session.commit()
 
     mock_run.assert_called_once()
+
+
+# ── history service and the classifier's tool ─────────────────────────────────
+
+
+async def _post_rows(session_factory, month: int, rows: list[tuple[str, int, int]]) -> None:
+    """Rows posted in 2025-`month`: (description, account_code, day)."""
+    async with session_factory() as session:
+        period = await period_service.create_period(session, 2025, month)
+        doc = Document(period_id=period.period_id, document_type="bank_statement",
+                       file_name=f"old-{month}.csv", source_account_code=100101, parse_status="complete")
+        session.add(doc)
+        await session.flush()
+        for description, code, day in rows:
+            session.add(RawTransaction(
+                document_id=doc.document_id, period_id=period.period_id, txn_date=date(2025, month, day),
+                description=description, amount=Decimal("-20.00"), suggested_account_code=code,
+                classifier_confidence=Decimal("1.000"), status="posted",
+            ))
+        await session.commit()
+
+
+async def test_history_groups_and_searches_newest_first(session_factory, open_period):
+    await _post_rows(session_factory, 11, [("AMAZON MKTPL*AB12", 520101, 3), ("VENMO", 520101, 4)])
+    await _post_rows(session_factory, 12, [("AMAZON MKTPL*CD34", 520101, 9), ("Amazon  Mktpl*AB12", 520101, 1),
+                                           ("VENMO", 200101, 5)])
+    async with session_factory() as session:
+        history = await history_service.load(session, open_period.period_id)
+
+    found = history.search("amazon mktpl")
+    # One group per normalized description; any of its raw spellings stands for it.
+    assert [" ".join(r.description.upper().split()) for r in found] == ["AMAZON MKTPL*CD34", "AMAZON MKTPL*AB12"]
+    assert found[1].times_posted == 2  # case and spacing ignored
+    assert found[1].last_posted == date(2025, 12, 1)
+    assert found[0].account_name == "Groceries"
+    assert history.single_account("amazon mktpl*ab12") == 520101
+    assert history.single_account("VENMO") is None  # posted to two accounts
+    assert history.search("nothing like it") == []
+
+
+async def test_history_leaves_out_inactive_accounts_and_this_period(session_factory, open_period, statement_doc):
+    await _post_rows(session_factory, 12, [("OLD GYM", 520101, 2)])
+    async with session_factory() as session:
+        (await session.get(Account, 520101)).is_active = False
+        session.add(RawTransaction(
+            document_id=statement_doc.document_id, period_id=open_period.period_id, txn_date=date(2026, 1, 2),
+            description="NEW GYM", amount=Decimal("-5.00"), suggested_account_code=200101,
+            classifier_confidence=Decimal("1.000"), status="posted",
+        ))
+        await session.commit()
+        history = await history_service.load(session, open_period.period_id)
+
+    assert history.search("gym") == []
+    assert history.single_account("OLD GYM") is None
+
+
+async def test_history_scrubs_descriptions(session_factory, open_period):
+    await _post_rows(session_factory, 12, [("ZELLE FROM JANE DOE 123456789012", 520101, 2)])
+    async with session_factory() as session:
+        history = await history_service.load(
+            session, open_period.period_id, redact_terms=[PrivateTerm("Jane Doe", "name")]
+        )
+
+    [row] = history.search("zelle")
+    assert "JANE" not in row.description.upper()
+    assert "123456789012" not in row.description
+
+
+async def test_classifier_loads_the_skill_and_reads_history(session_factory, statement_doc, open_period):
+    await _post_rows(session_factory, 12, [("AMAZON MKTPL*AB12", 520101, 3)])
+    txn = await _add_staged_txn(session_factory, statement_doc, "AMAZON MKTPL*ZZ99", Decimal("-12.00"))
+    short_id = txn.raw_txn_id.hex[:8]
+    seen: list[tuple[str, AgentInfo]] = []
+    steps = iter([
+        [("load_capability", {"id": "classify-transaction"})],
+        [("past_classifications", {"merchant": "AMAZON MKTPL"})],
+        [(None, {"suggestions": [{"id": short_id, "account_code": 520101, "confidence": 0.9,
+                                  "reasoning": "History says groceries."}]})],
+    ])
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append((str(messages), info))
+        return ModelResponse(parts=[
+            ToolCallPart(name or info.output_tools[0].name, args, tool_call_id=f"c{len(seen)}-{i}")
+            for i, (name, args) in enumerate(next(steps))
+        ])
+
+    with classifier_agent.override(model=FunctionModel(reply)):
+        async with session_factory() as session:
+            count = await classify_service.classify_period(session, open_period.period_id)
+            await session.commit()
+
+    assert count == 1
+    assert "past_classifications" in {t.name for t in seen[0][1].function_tools}
+    assert "Transfers between your own accounts" in seen[1][0]  # the skill's body reached the model
+    assert "AMAZON MKTPL*AB12" in seen[2][0] and "Groceries" in seen[2][0]  # so did the tool result
+    async with session_factory() as session:
+        assert (await session.get(RawTransaction, txn.raw_txn_id)).suggested_account_code == 520101
