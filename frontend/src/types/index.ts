@@ -72,8 +72,19 @@ export interface JournalLine {
   memo: string | null
 }
 
+/** A statement or paystub row a system-posted entry came from. */
+export interface PostedRow {
+  raw_txn_id: string
+  txn_date: string
+  description: string
+  amount: string
+  suggested_account_code: number | null
+}
+
 export interface JournalEntryWithLines extends JournalEntry {
   lines: JournalLine[]
+  /** The rows behind a system-posted entry; empty for entries typed by hand. */
+  transactions: PostedRow[]
 }
 
 export interface Document {

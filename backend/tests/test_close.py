@@ -1231,3 +1231,99 @@ async def test_reconcile_keeps_its_rows_when_the_agent_fails(session_factory, op
         rows = (await session.scalars(select(Reconciliation))).all()
     assert {r.account_code: r.status for r in rows}[100101] != "reconciled"
     assert len(rows) >= 3
+
+
+# ── changing a posted row's account from the Post step ───────────────────────
+
+
+async def _paycheck(factory, period) -> tuple[Document, list[uuid.UUID]]:
+    """A paystub with an earning and a deduction on one pay date, approved."""
+    async with factory() as session:
+        doc = Document(period_id=period.period_id, document_type="paystub", file_name="stub.pdf",
+                       source_account_code=100101, parse_status="complete")
+        session.add(doc)
+        await session.flush()
+        rows = [
+            RawTransaction(document_id=doc.document_id, period_id=period.period_id, txn_date=date(2026, 1, 15),
+                           description=desc, amount=Decimal(amount), suggested_account_code=code,
+                           classifier_confidence=Decimal("1.000"), status="approved")
+            for desc, amount, code in [("REGULAR EARNING", "100.00", 400101), ("HSA CONTR", "-20.00", 520101)]
+        ]
+        session.add_all(rows)
+        await session.commit()
+        return doc, [r.raw_txn_id for r in rows]
+
+
+async def _entries(factory) -> list[JournalEntry]:
+    async with factory() as session:
+        return list((await session.scalars(select(JournalEntry))).all())
+
+
+async def test_recategorize_reposts_the_whole_paycheck(client, session_factory, open_period):
+    _, (earning, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+    [before] = await _entries(session_factory)
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(hsa), "account_code": 110101},
+    )
+
+    assert response.status_code == 200
+    assert next(s for s in response.json()["steps"] if s["key"] == "post")["done"] is True
+    [after] = await _entries(session_factory)
+    assert after.entry_id != before.entry_id
+    async with session_factory() as session:
+        rows = {t.raw_txn_id: t for t in (await session.scalars(select(RawTransaction))).all()}
+        lines = {ln.account_code: ln for ln in (await session.scalars(select(JournalLine))).all()}
+    assert {t.status for t in rows.values()} == {"posted"}
+    assert {t.journal_entry_id for t in rows.values()} == {after.entry_id}
+    assert rows[hsa].suggested_account_code == 110101
+    assert rows[hsa].classifier_confidence == Decimal("1.000")
+    assert set(lines) == {400101, 110101, 100101}
+    assert lines[110101].debit_amount == Decimal("20.00")
+    assert lines[100101].debit_amount == Decimal("80.00")
+
+
+async def test_recategorize_refuses_an_unknown_account_and_changes_nothing(client, session_factory, open_period):
+    _, (_, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+    [before] = await _entries(session_factory)
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(hsa), "account_code": 999999},
+    )
+
+    assert response.status_code == 400
+    assert "Unknown account 999999" in response.json()["detail"]
+    [after] = await _entries(session_factory)
+    assert after.entry_id == before.entry_id
+    async with session_factory() as session:
+        row = await session.get(RawTransaction, hsa)
+    assert (row.status, row.suggested_account_code, row.journal_entry_id) == ("posted", 520101, before.entry_id)
+
+
+async def test_recategorize_refuses_a_row_that_is_not_posted(client, session_factory, open_period):
+    doc = await _doc(session_factory, open_period)
+    await _txn(session_factory, open_period, doc, status="approved")
+    async with session_factory() as session:
+        txn = await session.scalar(select(RawTransaction))
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(txn.raw_txn_id), "account_code": 110101},
+    )
+
+    assert response.status_code == 400
+    assert "change it in Review" in response.json()["detail"]
+
+
+async def test_journal_page_lists_each_entrys_rows(client, session_factory, open_period):
+    _, (earning, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+
+    response = await client.get(f"/api/periods/{open_period.period_id}/journal")
+
+    [entry] = response.json()["entries"]
+    assert {t["raw_txn_id"] for t in entry["transactions"]} == {str(earning), str(hsa)}

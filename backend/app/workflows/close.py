@@ -810,6 +810,38 @@ async def post(db: AsyncSession, period: Period) -> None:
     await db.commit()
 
 
+async def recategorize(db: AsyncSession, period: Period, raw_txn_id: uuid.UUID, account_code: int) -> None:
+    """Move a posted row to another account, from the Post step.
+
+    The row's entry is unposted, the row gets the new account, and the entry's rows
+    are posted again: all of them, or nothing changes. For a paystub that rebuilds
+    the whole paycheck's entry, as the Post step would.
+    """
+    txn = await db.get(RawTransaction, raw_txn_id)
+    if txn is None or txn.period_id != period.period_id:
+        raise CloseError("Transaction not found")
+    if txn.status != "posted" or txn.journal_entry_id is None:
+        raise CloseError("Only a posted transaction can be changed here; change it in Review")
+    if txn.suggested_account_code == account_code:
+        return
+    entry_id = txn.journal_entry_id
+    rows = set(await db.scalars(select(RawTransaction.raw_txn_id).where(RawTransaction.journal_entry_id == entry_id)))
+    try:
+        await journal_service.delete_entry(db, entry_id, period.period_id)
+        await transaction_service.update_account(db, period.period_id, raw_txn_id, account_code)
+        await journal_service.post_period(db, period.period_id, only=rows)
+        unposted = await db.scalar(
+            select(func.count()).where(RawTransaction.raw_txn_id.in_(rows), RawTransaction.status != "posted")
+        )
+        if unposted:
+            _, problems = await journal_service.posting_status(db, period.period_id, only=rows)
+            raise CloseError(f"Can't post with that account: {'; '.join(problems) or 'the entry would not post'}")
+    except (CloseError, transaction_service.TransactionError, journal_service.JournalError) as exc:
+        await db.rollback()
+        raise CloseError(str(exc)) from exc
+    await db.commit()
+
+
 async def save_balances(db: AsyncSession, period: Period, items: list[StatedBalanceItem]) -> None:
     try:
         await period_service.upsert_balances(db, period.period_id, items)

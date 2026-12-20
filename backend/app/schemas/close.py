@@ -69,3 +69,8 @@ class IngestRequest(BaseModel):
     # Parse this one document again with its current type and source account, skipping
     # the router. Omit to ingest every pending document.
     document_id: uuid.UUID | None = None
+
+
+class RecategorizeRequest(BaseModel):
+    raw_txn_id: uuid.UUID
+    account_code: int
