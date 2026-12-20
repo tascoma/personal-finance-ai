@@ -1,60 +1,41 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
-import { configureClient, ApiError } from '../api/client'
-import { logoutUser, refreshToken } from '../api/auth'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import type { Session } from '@supabase/supabase-js'
+import { supabase } from '../api/supabase'
 
 interface AuthState {
   token: string | null
+  email: string | null
   isLoading: boolean
-  login: (token: string) => void
   logout: () => void
 }
 
 const AuthContext = createContext<AuthState | null>(null)
 
+/** The Supabase session. Supabase keeps it in localStorage and refreshes it itself. */
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(null)
+  const [session, setSession] = useState<Session | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
-  const tokenRef = useRef<string | null>(null)
-  tokenRef.current = token
-
-  const logout = useCallback(() => {
-    logoutUser().catch(() => {})
-    setToken(null)
-  }, [])
-
   useEffect(() => {
-    configureClient(() => tokenRef.current, logout)
-  }, [logout])
-
-  useEffect(() => {
-    refreshToken()
-      .then(({ access_token }) => setToken(access_token))
-      .catch((err) => {
-        // 401 = not logged in (expected). Anything else = real backend problem
-        // worth surfacing for ops/debug — silent failure here is the difference
-        // between "log in screen shown" and "backend is down."
-        if (!(err instanceof ApiError && err.status === 401)) {
-          console.warn('Auth bootstrap failed', err)
-        }
-      })
-      .finally(() => setIsLoading(false))
+    // Fires once with the stored session (or none), then on every sign-in, sign-out and refresh.
+    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next)
+      setIsLoading(false)
+    })
+    return () => data.subscription.unsubscribe()
   }, [])
 
-  const login = useCallback((t: string) => {
-    setToken(t)
-  }, [])
+  const logout = () => void supabase.auth.signOut({ scope: 'local' })
 
   return (
-    <AuthContext.Provider value={{ token, isLoading, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        token: session?.access_token ?? null,
+        email: session?.user.email ?? null,
+        isLoading,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   )

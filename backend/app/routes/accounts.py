@@ -3,7 +3,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
-from app.dependencies import DbSession, get_current_user
+from app.dependencies import DbSession
+from app.dependencies.auth import get_current_user_id
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -11,7 +12,7 @@ from app.schemas.account import AccountCreate, AccountRead, AccountUpdate
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["accounts"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["accounts"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/accounts", response_model=list[AccountRead])

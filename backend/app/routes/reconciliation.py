@@ -10,7 +10,8 @@ from app.agents.reconciliation import (
     run_reconciliation_agent,
 )
 from app.core.money import ZERO
-from app.dependencies import DbSession, get_current_user, get_period_or_404
+from app.dependencies import DbSession, get_period_or_404
+from app.dependencies.auth import get_current_user_id
 from app.models.period import Period
 from app.models.reconciliation import Reconciliation
 from app.schemas.api_responses import (
@@ -25,7 +26,7 @@ from app.services import reconciliation as recon_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["reconciliation"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["reconciliation"], dependencies=[Depends(get_current_user_id)])
 
 
 async def _build_page(

@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 
 from app.agents._base import AgentError
-from app.dependencies import DbSession, get_current_user, get_period_or_404
+from app.dependencies import DbSession, get_period_or_404
+from app.dependencies.auth import get_current_user_id
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -32,7 +33,7 @@ from app.services import period as period_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["journal"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["journal"], dependencies=[Depends(get_current_user_id)])
 
 
 def _build_entry_with_lines(

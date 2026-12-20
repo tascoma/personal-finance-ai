@@ -26,21 +26,14 @@ projects:
             autoDeployTrigger: checksPass
             # The free plan has no pre-deploy command, so the build runs the migrations.
             buildCommand: uv sync --frozen --no-dev && uv run --no-dev alembic upgrade head
-            # One worker: the slowapi rate limiter keeps its counters in process memory.
-            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-            healthCheckPath: /health
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT
+            healthCheckPath: /api/health
             envVars:
-              - key: APP_ENV
-                value: staging
-              - key: SECRET_KEY
-                sync: false
               - key: DATABASE_URL # staging Supabase project, session pooler (port 5432)
                 sync: false
               - key: PYDANTIC_AI_GATEWAY_API_KEY
                 sync: false
               - key: LOGFIRE_TOKEN # leave blank to turn tracing off
-                sync: false
-              - key: ALLOWED_ORIGINS
                 sync: false
               # Literal names/addresses redacted from every LLM prompt. Regex rules in
               # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
@@ -48,9 +41,10 @@ projects:
                 sync: false
               - key: SCRUB_BEFORE_LLM
                 value: "true"
-              # Uploaded documents: the project's private bucket and its S3 keys.
+              # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
+              # Uploaded documents: the project's private bucket and its S3 keys.
               - key: STORAGE_BUCKET
                 sync: false
               - key: STORAGE_REGION
@@ -82,6 +76,12 @@ projects:
             autoDeployTrigger: checksPass
             buildCommand: npm ci && npm run build
             staticPublishPath: dist
+            # Read at build time: Supabase Auth for sign-in (the same project as the backend).
+            envVars:
+              - key: VITE_SUPABASE_URL
+                sync: false
+              - key: VITE_SUPABASE_PUBLISHABLE_KEY
+                sync: false
             # The backend's security headers no longer reach the UI, so the site sets them.
             headers:
               - path: /*
@@ -116,29 +116,23 @@ projects:
             autoDeployTrigger: "off"
             buildCommand: uv sync --frozen --no-dev
             preDeployCommand: uv run --no-dev alembic upgrade head
-            # One worker: the slowapi rate limiter keeps its counters in process memory.
-            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-            healthCheckPath: /health
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT
+            healthCheckPath: /api/health
             envVars:
-              - key: APP_ENV
-                value: production
-              - key: SECRET_KEY
-                sync: false
               - key: DATABASE_URL # prod Supabase project, session pooler (port 5432)
                 sync: false
               - key: PYDANTIC_AI_GATEWAY_API_KEY
                 sync: false
               - key: LOGFIRE_TOKEN # leave blank to turn tracing off
                 sync: false
-              - key: ALLOWED_ORIGINS
-                sync: false
               - key: PII_IDENTITY_TERMS
                 sync: false
               - key: SCRUB_BEFORE_LLM
                 value: "true"
-              # Uploaded documents: the project's private bucket and its S3 keys.
+              # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
+              # Uploaded documents: the project's private bucket and its S3 keys.
               - key: STORAGE_BUCKET
                 sync: false
               - key: STORAGE_REGION
@@ -169,6 +163,12 @@ projects:
             autoDeployTrigger: "off"
             buildCommand: npm ci && npm run build
             staticPublishPath: dist
+            # Read at build time: Supabase Auth for sign-in (the same project as the backend).
+            envVars:
+              - key: VITE_SUPABASE_URL
+                sync: false
+              - key: VITE_SUPABASE_PUBLISHABLE_KEY
+                sync: false
             # The backend's security headers no longer reach the UI, so the site sets them.
             headers:
               - path: /*

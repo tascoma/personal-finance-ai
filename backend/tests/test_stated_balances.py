@@ -164,7 +164,7 @@ async def test_upsert_blocked_on_closed_period(session_factory, open_period):
 
 async def test_post_balances_json(client: AsyncClient, session_factory, open_period):
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/balances",
         json=[
             {"account_code": 100101, "stated_balance": "999.99"},
             {"account_code": 400101, "stated_balance": "5000.00"},  # Income — ignored by service
@@ -183,10 +183,10 @@ async def test_period_detail_includes_stated_balances(
     client: AsyncClient, session_factory, open_period
 ):
     await client.post(
-        f"/api/v1/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/balances",
         json=[{"account_code": 100101, "stated_balance": "777.77"}],
     )
-    response = await client.get(f"/api/v1/periods/{open_period.period_id}")
+    response = await client.get(f"/api/periods/{open_period.period_id}")
     assert response.status_code == 200
     data = response.json()
     assert "stated_balances" in data
@@ -197,7 +197,7 @@ async def test_balance_invalid_amount_returns_400(
     client: AsyncClient, open_period
 ):
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/balances",
         json=[{"account_code": 100101, "stated_balance": "not-a-number"}],
     )
     assert response.status_code == 400

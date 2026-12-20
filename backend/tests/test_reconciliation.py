@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.reconciliation import AccountAnalysis, ReconciliationAnalysis
-from app.dependencies import get_current_user
+from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
@@ -23,7 +23,6 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
-from app.models.user import User
 from app.services import journal as journal_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
@@ -419,12 +418,11 @@ async def client(session_factory, monkeypatch):
             overall_summary="Minor timing difference detected.",
         )),
     )
-    async def _mock_user() -> User:
-        import uuid
-        return User(user_id=uuid.uuid4(), email="test@test.com", hashed_password="", is_active=True)
+    def _mock_user() -> uuid.UUID:
+        return uuid.uuid4()
 
     app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_user] = _mock_user
+    app.dependency_overrides[get_current_user_id] = _mock_user
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", follow_redirects=True) as c:
         yield c
@@ -433,7 +431,7 @@ async def client(session_factory, monkeypatch):
 
 async def test_reconcile_page_renders(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
-    response = await client.get(f"/api/v1/periods/{period.period_id}/reconcile")
+    response = await client.get(f"/api/periods/{period.period_id}/reconcile")
     assert response.status_code == 200
     data = response.json()
     assert "period" in data
@@ -443,7 +441,7 @@ async def test_reconcile_page_renders(client, session_factory):
 
 async def test_reconcile_page_empty_before_run(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
-    response = await client.get(f"/api/v1/periods/{period.period_id}/reconcile")
+    response = await client.get(f"/api/periods/{period.period_id}/reconcile")
     assert response.status_code == 200
     data = response.json()
     assert data["ran"] is False
@@ -454,7 +452,7 @@ async def test_post_reconcile_creates_rows(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("500"))
 
-    response = await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile")
     assert response.status_code == 200
 
     async with session_factory() as s:
@@ -468,8 +466,8 @@ async def test_post_reconcile_idempotent(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("0"))
 
-    await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
-    await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
+    await client.post(f"/api/periods/{period.period_id}/reconcile")
+    await client.post(f"/api/periods/{period.period_id}/reconcile")
 
     async with session_factory() as s:
         rows = (await s.scalars(
@@ -482,10 +480,10 @@ async def test_post_unrealized_creates_journal_entry(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _set_stated_balance(session_factory, period.period_id, 110101, Decimal("10000"))
     # Run reconciliation first to create the Reconciliation row
-    await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
+    await client.post(f"/api/periods/{period.period_id}/reconcile")
 
     response = await client.post(
-        f"/api/v1/periods/{period.period_id}/reconcile/post-unrealized",
+        f"/api/periods/{period.period_id}/reconcile/post-unrealized",
         json={"account_code": 110101},
     )
     assert response.status_code == 200
@@ -499,9 +497,9 @@ async def test_post_unrealized_creates_journal_entry(client, session_factory):
 async def test_analyze_renders_analysis(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("999"))
-    await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
+    await client.post(f"/api/periods/{period.period_id}/reconcile")
 
-    response = await client.post(f"/api/v1/periods/{period.period_id}/reconcile/analyze")
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile/analyze")
     assert response.status_code == 200
     data = response.json()
     assert data["analysis"] is not None
@@ -513,9 +511,9 @@ async def test_analyze_returns_null_analysis_when_no_non_investment_gaps(client,
     period = await _make_period(session_factory, 2026, 4)
     # Only investment account gap
     await _set_stated_balance(session_factory, period.period_id, 110101, Decimal("5000"))
-    await client.post(f"/api/v1/periods/{period.period_id}/reconcile")
+    await client.post(f"/api/periods/{period.period_id}/reconcile")
 
-    response = await client.post(f"/api/v1/periods/{period.period_id}/reconcile/analyze")
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile/analyze")
     assert response.status_code == 200
     assert response.json()["analysis"] is None
 
@@ -523,7 +521,7 @@ async def test_analyze_returns_null_analysis_when_no_non_investment_gaps(client,
 async def test_close_period_via_status_route(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     response = await client.post(
-        f"/api/v1/periods/{period.period_id}/status",
+        f"/api/periods/{period.period_id}/status",
         json={"new_status": "closed"},
     )
     assert response.status_code == 200
@@ -733,7 +731,7 @@ async def test_post_closing_route_creates_entry(client, session_factory):
         (100101, _ZERO, Decimal("150")),
     ])
 
-    response = await client.post(f"/api/v1/periods/{period.period_id}/reconcile/post-closing")
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile/post-closing")
     assert response.status_code == 200
 
     async with session_factory() as s:
@@ -929,7 +927,7 @@ async def test_post_equity_rollup_route(client, session_factory):
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
 
-    response = await client.post(f"/api/v1/periods/{period.period_id}/reconcile/post-equity-rollup")
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile/post-equity-rollup")
     assert response.status_code == 200
 
     async with session_factory() as s:

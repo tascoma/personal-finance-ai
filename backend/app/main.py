@@ -3,26 +3,21 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.agents.models import load_default_models
 from app.core.config import get_settings
 from app.core.logging import configure_logging, request_id_ctx
-from app.core.ratelimit import limiter
 from app.core.tracing import flush_tracing, setup_tracing
 from app.databases.session import engine
 from app.routes import (
     accounts as api_accounts,
 )
 from app.routes import (
-    auth as api_auth,
+    dashboard as api_dashboard,
 )
 from app.routes import (
-    dashboard as api_dashboard,
+    device_tokens as api_device_tokens,
 )
 from app.routes import (
     documents as api_documents,
@@ -82,45 +77,26 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if settings.app_env == "production":
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
-            )
         return response
 
 
-_is_production = settings.app_env == "production"
-app = FastAPI(
-    title="Personal Finance Agent",
-    lifespan=lifespan,
-    docs_url=None if _is_production else "/docs",
-    redoc_url=None if _is_production else "/redoc",
-    openapi_url=None if _is_production else "/openapi.json",
-)
-
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app = FastAPI(title="Personal Finance Agent", lifespan=lifespan)
 
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(SlowAPIMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.allowed_origins.split(",") if o.strip()],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "x-request-id"],
-)
 
 
-@app.get("/health", include_in_schema=False)
+# Every route lives under /api: the frontends (Vite's proxy locally, a Render rewrite when
+# deployed) send /api/* here, so the browser only ever calls its own origin.
+api_router = APIRouter(prefix="/api")
+
+
+@api_router.get("/health", include_in_schema=False)
 async def health_check() -> dict:
     return {"status": "ok"}
 
 
-# JSON API router. The frontend is a separate Render static site that rewrites /api/* here.
-api_router = APIRouter(prefix="/api/v1")
-api_router.include_router(api_auth.router)
+api_router.include_router(api_device_tokens.router)
 api_router.include_router(api_dashboard.router)
 api_router.include_router(api_accounts.router)
 api_router.include_router(api_ledger.router)

@@ -1,38 +1,18 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr, model_validator
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_env: str = "development"
-    secret_key: str = "changeme"
-    jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60
-    refresh_token_expire_days: int = 30
     # Local Postgres (Homebrew postgresql@18). Override with DATABASE_URL in .env.
     # A plain postgresql:// URL; app/databases/session.py adds the asyncpg driver.
     database_url: str = "postgresql://localhost:5432/finance"
     host: str = "127.0.0.1"
     port: int = 8000
 
-    # Comma-separated list of allowed CORS origins (e.g. "http://localhost:5173,http://localhost:4173").
-    allowed_origins: str = "http://localhost:5173,http://localhost:4173"
-
     log_level: str = "INFO"
-
-    # Single-user deployment: registration is disabled by default. Operator provisions
-    # the one account via `backend/scripts/create_user.py`. Set ALLOW_REGISTRATION=true
-    # only for local development or tests.
-    allow_registration: bool = False
-
-    # Rate limit applied to the unauthenticated auth endpoints (login/refresh).
-    # slowapi rate-string format. Tests set this very high to avoid cross-test flakiness.
-    # Behind Render's proxy this is effectively a global cap on the single worker, so it's
-    # set high enough that the one operator is never inconvenienced while still throttling
-    # brute force. Requires a single uvicorn worker (see render.yaml) to count authoritatively.
-    auth_rate_limit: str = "10/minute"
 
     # Equity account used as the offset when posting opening-balance uploads.
     # Defaults to 300102 "Prior Period Net Worth" from the seed Chart of Accounts.
@@ -47,7 +27,8 @@ class Settings(BaseSettings):
     # Logfire write token. Traces of agent runs are sent only when this is set.
     logfire_token: SecretStr | None = None
 
-    # Supabase project, e.g. https://<ref>.supabase.co. Local dev uses the staging project.
+    # Supabase project, e.g. https://<ref>.supabase.co. Sign-in (its signing keys) and
+    # document storage both use it. Local dev uses the staging project.
     supabase_url: str | None = None
     # Supabase Storage, in the same project as supabase_url. Holds uploaded documents.
     storage_bucket: str = "documents"
@@ -98,12 +79,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env", extra="ignore"
     )
-
-    @model_validator(mode="after")
-    def _check_production_secret(self) -> "Settings":
-        if self.app_env == "production" and self.secret_key == "changeme":
-            raise ValueError("SECRET_KEY must be set to a non-default value in production")
-        return self
 
 
 @lru_cache

@@ -7,7 +7,7 @@ skipped.
 
 Every route test needs the same three things: a session factory on that
 database, an `AsyncClient` bound to the app, and the two dependency overrides
-that supply a session and a signed-in user. Modules that need seeded reference
+that supply a session and a signed-in user id. Modules that need seeded reference
 data override `session_factory` locally, built on the `db_engine` fixture.
 """
 
@@ -25,14 +25,6 @@ os.environ["LOGFIRE_TOKEN"] = ""
 TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "postgresql://localhost:5432/finance_test")
 os.environ["DATABASE_URL"] = TEST_DB_URL
 
-# Public registration is disabled by default (single-user deployment); the test
-# suite exercises the /auth/register endpoint, so re-enable it for tests.
-os.environ.setdefault("ALLOW_REGISTRATION", "true")
-
-# Most auth tests hammer /login many times; raise the per-IP rate limit so it
-# never trips except in the dedicated rate-limit test (which overrides it).
-os.environ.setdefault("AUTH_RATE_LIMIT", "100000/minute")
-
 import asyncio  # noqa: E402
 
 import pytest  # noqa: E402
@@ -49,11 +41,10 @@ from sqlalchemy.pool import NullPool  # noqa: E402
 
 import app.models  # noqa: E402,F401 — registers every table on Base.metadata
 from app.databases.session import async_database_url  # noqa: E402
-from app.dependencies import get_current_user  # noqa: E402
+from app.dependencies.auth import get_current_user_id  # noqa: E402
 from app.dependencies.db import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
-from app.models.user import User  # noqa: E402
 from app.services import storage  # noqa: E402
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -87,14 +78,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     return fake
 
 
-def make_test_user() -> User:
-    """A signed-in user for `get_current_user` overrides."""
-    return User(
-        user_id=uuid.uuid4(),
-        email="test@test.com",
-        hashed_password="",
-        is_active=True,
-    )
+TEST_USER_ID = uuid.uuid4()
+
+
+def make_test_user() -> uuid.UUID:
+    """The signed-in user's id, for `get_current_user_id` overrides."""
+    return TEST_USER_ID
 
 
 def _make_engine() -> AsyncEngine:
@@ -152,9 +141,9 @@ def _override_db(session_factory: SessionFactory) -> Callable[[], AsyncIterator[
 
 @pytest_asyncio.fixture
 async def client(session_factory: SessionFactory) -> AsyncIterator[AsyncClient]:
-    """Authenticated client. `get_current_user` yields a throwaway user."""
+    """Authenticated client. `get_current_user_id` returns `TEST_USER_ID`."""
     app.dependency_overrides[get_db] = _override_db(session_factory)
-    app.dependency_overrides[get_current_user] = make_test_user
+    app.dependency_overrides[get_current_user_id] = make_test_user
     transport = ASGITransport(app=app)
     async with AsyncClient(
         transport=transport, base_url="http://test", follow_redirects=True
@@ -167,8 +156,7 @@ async def client(session_factory: SessionFactory) -> AsyncIterator[AsyncClient]:
 async def anon_client(session_factory: SessionFactory) -> AsyncIterator[AsyncClient]:
     """Client with the session override only, so real auth still applies.
 
-    Used by the /auth tests, which need register/login/refresh to run through
-    the actual dependency rather than a stubbed user.
+    Used by tests that check requests without a valid token are refused.
     """
     app.dependency_overrides[get_db] = _override_db(session_factory)
     transport = ASGITransport(app=app)

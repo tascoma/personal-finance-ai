@@ -7,8 +7,8 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
 | [Render services](render-services.md) | In progress (services created, dashboard settings left) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
-| [Document storage](document-storage.md) | In progress (backfilled; `uploads/` and `file_path` removed, deploy and staging check left) |
-| [Supabase Auth](supabase-auth.md) | Planned |
+| [Document storage](document-storage.md) | In progress (deployed; staging check left) |
+| [Supabase Auth](supabase-auth.md) | In progress (backend and web on `feat/supabase-auth`; users, iOS and Render left) |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -54,13 +54,13 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Backfill prod (14 uploaded, 28 missing)
 - [x] Not re-uploading the 28 missing files (originals are in OneDrive, uploaded again only if needed)
 - [x] Retire `backend/uploads/` and drop `documents.file_path` (code)
-- [ ] Deploy the `file_path` migration to staging, then prod
+- [x] Deploy the `file_path` migration to staging, then prod
 - [ ] Upload a file on staging, redeploy, and parse it
 
 **Supabase Auth** ([plan](supabase-auth.md))
-- [ ] Staging, then prod: sign-ups off, ECC/RSA signing key, one user
-- [ ] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
-- [ ] Web: `supabase-js`, `Login`, `AuthGate`; add `frontend/.env.example` and `.env.local`
+- [ ] Staging, then prod: sign-ups off, ECC/RSA signing key (both already ES256), one user
+- [x] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
+- [x] Web: `supabase-js`, `LoginPage`, `AuthProvider`; add `frontend/.env.example` and `.env.local`
 - [ ] iOS: `supabase-swift`, `AuthModel`, `/api` paths
 - [ ] Render: `VITE_SUPABASE_*` on frontends, health check `/api/health`, drop `--workers 1`
 - [ ] Release staging, then prod with a new iOS build

@@ -1,4 +1,4 @@
-"""Composite Pydantic schemas for the /api/v1/ JSON layer.
+"""Composite Pydantic schemas for the /api/ JSON layer.
 
 These don't map 1:1 to ORM models — they assemble data from multiple sources
 for a single API response so the React frontend can render a full page from

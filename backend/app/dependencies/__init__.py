@@ -1,38 +1,10 @@
 import uuid
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import HTTPException, status
 
 from app.dependencies.db import DbSession
 from app.models.period import Period
-from app.models.user import User
-from app.services.auth import decode_access_token, get_user_by_id
 from app.services.period import get_period
-
-_bearer = HTTPBearer()
-
-
-async def get_current_user(
-    db: DbSession,
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
-) -> User:
-    try:
-        user_id = decode_access_token(credentials.credentials)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
-
-    user = await get_user_by_id(db, user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or inactive",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
 
 
 async def get_period_or_404(

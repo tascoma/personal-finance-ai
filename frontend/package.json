@@ -20,6 +20,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "@tanstack/react-query": "^5.56.0",
     "chart.js": "^4.4.0",
     "react": "^18.3.1",

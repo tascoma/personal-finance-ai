@@ -29,7 +29,7 @@ async def session_factory(db_engine):
 
 
 async def test_ledger_empty_when_no_periods(client: AsyncClient):
-    response = await client.get("/api/v1/ledger")
+    response = await client.get("/api/ledger")
     assert response.status_code == 200
     data = response.json()
     assert data["periods"] == []
@@ -69,7 +69,7 @@ async def test_ledger_lists_entries_grouped_by_period(client, session_factory):
         ))
         await session.commit()
 
-    response = await client.get("/api/v1/ledger")
+    response = await client.get("/api/ledger")
     assert response.status_code == 200
     data = response.json()
     assert len(data["periods"]) == 1
@@ -94,7 +94,7 @@ async def test_ledger_renders_period_with_no_entries(client, session_factory):
         ))
         await session.commit()
 
-    response = await client.get("/api/v1/ledger")
+    response = await client.get("/api/ledger")
     assert response.status_code == 200
     data = response.json()
     assert len(data["periods"]) == 1

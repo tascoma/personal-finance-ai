@@ -24,7 +24,7 @@ async def test_upload_pdf_success(client: AsyncClient, session_factory, open_per
     files = {"file": ("statement.pdf", BytesIO(b"%PDF-1.4 dummy"), "application/pdf")}
     data = {"document_type": "bank_statement"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -49,7 +49,7 @@ async def test_upload_without_document_type_defaults_to_unknown(
     with document_type='unknown' so the orchestrator can classify it later."""
     files = {"file": ("statement.pdf", BytesIO(b"%PDF-1.4 dummy"), "application/pdf")}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         files=files,
     )
     assert response.status_code == 201
@@ -70,7 +70,7 @@ async def test_upload_rejects_oversized_file_without_storing_anything(
     oversized = b"%PDF-1.4 " + b"x" * (2 * 1024 * 1024)  # 2 MB > 1 MB limit
     files = {"file": ("big.pdf", BytesIO(oversized), "application/pdf")}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data={"document_type": "bank_statement"},
         files=files,
     )
@@ -87,7 +87,7 @@ async def test_upload_mortgage_statement(client: AsyncClient, session_factory, o
     files = {"file": ("mortgage.pdf", BytesIO(b"%PDF-1.4 dummy"), "application/pdf")}
     data = {"document_type": "mortgage_statement"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -101,7 +101,7 @@ async def test_upload_rejects_invalid_extension(
     files = {"file": ("notes.txt", BytesIO(b"hello"), "text/plain")}
     data = {"document_type": "manual"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -119,7 +119,7 @@ async def test_upload_rejects_invalid_document_type(
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "not_a_type"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -134,7 +134,7 @@ async def test_upload_duplicate_filename_gets_distinct_keys(
     for _ in range(2):
         files = {"file": ("file.csv", BytesIO(b"a,b\n1,2\n"), "text/csv")}
         response = await client.post(
-            f"/api/v1/periods/{open_period.period_id}/documents",
+            f"/api/periods/{open_period.period_id}/documents",
             data=data,
             files=files,
         )
@@ -157,7 +157,7 @@ async def test_upload_filename_with_path_traversal_is_contained(
     files = {"file": ("../../../evil.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -183,7 +183,7 @@ async def test_upload_blocked_when_period_not_open(
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents",
+        f"/api/periods/{open_period.period_id}/documents",
         data=data,
         files=files,
     )
@@ -195,7 +195,7 @@ async def test_delete_document(client: AsyncClient, session_factory, open_period
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
     await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents", data=data, files=files
+        f"/api/periods/{open_period.period_id}/documents", data=data, files=files
     )
 
     async with session_factory() as session:
@@ -205,7 +205,7 @@ async def test_delete_document(client: AsyncClient, session_factory, open_period
     assert key in store.files
 
     response = await client.delete(
-        f"/api/v1/periods/{open_period.period_id}/documents/{doc.document_id}"
+        f"/api/periods/{open_period.period_id}/documents/{doc.document_id}"
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
@@ -233,7 +233,7 @@ async def test_delete_document_cascades_to_parsed_data(
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
     await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents", data=data, files=files
+        f"/api/periods/{open_period.period_id}/documents", data=data, files=files
     )
 
     async with session_factory() as session:
@@ -289,7 +289,7 @@ async def test_delete_document_cascades_to_parsed_data(
         await session.commit()
 
     response = await client.delete(
-        f"/api/v1/periods/{period_id}/documents/{doc_id}"
+        f"/api/periods/{period_id}/documents/{doc_id}"
     )
     assert response.status_code == 200
 

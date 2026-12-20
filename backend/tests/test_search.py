@@ -63,7 +63,7 @@ async def seeded(session_factory):
 
 
 async def test_search_matches_transactions_and_accounts(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=amazon")
+    response = await client.get("/api/search?q=amazon")
     assert response.status_code == 200
     body = response.json()
     titles = [h["title"] for h in body["hits"] if h["type"] == "transaction"]
@@ -72,7 +72,7 @@ async def test_search_matches_transactions_and_accounts(client: AsyncClient, see
 
 
 async def test_search_account_by_name(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=grocer")
+    response = await client.get("/api/search?q=grocer")
     hits = [h for h in response.json()["hits"] if h["type"] == "account"]
     assert len(hits) == 1
     assert hits[0]["title"] == "Groceries"
@@ -81,31 +81,31 @@ async def test_search_account_by_name(client: AsyncClient, seeded):
 
 async def test_search_multiword_narrows_results(client: AsyncClient, seeded):
     # Both terms must match the same transaction (AND semantics).
-    response = await client.get("/api/v1/search?q=amazon%20refund")
+    response = await client.get("/api/search?q=amazon%20refund")
     txns = [h for h in response.json()["hits"] if h["type"] == "transaction"]
     assert [h["title"] for h in txns] == ["AMAZON refund credit"]
 
 
 async def test_search_journal_entry_by_line_memo(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=landlord")
+    response = await client.get("/api/search?q=landlord")
     entries = [h for h in response.json()["hits"] if h["type"] == "journal_entry"]
     assert [h["title"] for h in entries] == ["Monthly rent payment"]
 
 
 async def test_search_document_by_filename(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=chase")
+    response = await client.get("/api/search?q=chase")
     docs = [h for h in response.json()["hits"] if h["type"] == "document"]
     assert [h["title"] for h in docs] == ["chase-jan.csv"]
 
 
 async def test_search_period_by_month_name(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=january%202026")
+    response = await client.get("/api/search?q=january%202026")
     periods = [h for h in response.json()["hits"] if h["type"] == "period"]
     assert [h["title"] for h in periods] == ["January 2026"]
 
 
 async def test_search_empty_query_is_422(client: AsyncClient, seeded):
-    response = await client.get("/api/v1/search?q=")
+    response = await client.get("/api/search?q=")
     assert response.status_code == 422
 
 
@@ -118,6 +118,6 @@ async def test_search_requires_auth(session_factory):
     app.dependency_overrides[get_db] = override_get_db_session
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        response = await c.get("/api/v1/search?q=amazon")
+        response = await c.get("/api/search?q=amazon")
     app.dependency_overrides.clear()
     assert response.status_code == 401
