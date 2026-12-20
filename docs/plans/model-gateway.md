@@ -1,6 +1,6 @@
 # Model gateway
 
-**Status:** on staging. Merged in PR #45 on 2026-12-19 and deployed to both backends; no agent run has been checked yet.
+**Status:** done. Merged in PR #45 on 2026-12-19 and deployed to both backends; a staging parse was traced in Logfire on 2026-12-19.
 
 ## Goal
 
@@ -17,4 +17,4 @@ Every agent calls its model through Pydantic AI Gateway, as webapp does, and run
 
 - [x] Merge and deploy (PR #45). Both backends deploy `main` today, so prod got it too.
 - [x] `PYDANTIC_AI_GATEWAY_API_KEY` and `LOGFIRE_TOKEN` set on both Render backends; the new services never had `ANTHROPIC_API_KEY`.
-- [ ] Parse one statement on staging and see its trace in Logfire. Needs a user and data on staging (see [environments](environments.md)).
+- [x] Parse one statement on staging and see its trace in Logfire. Done 2026-12-19: a paystub parsed through `gateway/anthropic:claude-haiku-5-5` (30 transactions); both agent runs are in Logfire under `Staging`, via `gateway-us.pydantic.dev`, with message parts but no content.
