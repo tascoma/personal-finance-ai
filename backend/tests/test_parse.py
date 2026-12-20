@@ -674,7 +674,7 @@ async def test_parse_route_returns_document_with_complete_status(
     client: AsyncClient, csv_document, open_period
 ):
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
+        f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
     )
     assert response.status_code == 200
     assert response.json()["parse_status"] == "complete"
@@ -684,9 +684,9 @@ async def test_transactions_list_rows(
     client: AsyncClient, csv_document, open_period
 ):
     await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
+        f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
     )
-    response = await client.get(f"/api/v1/periods/{open_period.period_id}/transactions")
+    response = await client.get(f"/api/periods/{open_period.period_id}/transactions")
     assert response.status_code == 200
     descriptions = [t["description"] for t in response.json()]
     assert any("COFFEE SHOP" in d for d in descriptions)
@@ -701,7 +701,7 @@ async def test_parse_route_blocked_for_non_open_period(
             session, open_period.period_id, "pending_review"
         )
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
+        f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
     )
     assert response.status_code == 400
     assert "open" in response.json()["detail"].lower()

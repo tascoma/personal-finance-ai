@@ -10,8 +10,7 @@ A personal double-entry accounting system with an AI-powered document and transa
 - **Pydantic v2** — request/response schemas and settings via `BaseSettings`
 - **SQLAlchemy 2.0** — async ORM with asyncpg driver (PostgreSQL / Supabase)
 - **Alembic** — database schema migration management
-- **python-jose** — JWT access and refresh token generation/validation
-- **bcrypt** — password hashing
+- **Supabase Auth** — sign-in; the backend checks its tokens with **PyJWT**
 - **uv** — dependency and virtual environment management
 
 ### Frontend
@@ -189,21 +188,11 @@ Migrations run before the new code is live: in the build command on staging (the
 
 [`render.yaml`](render.yaml) describes all four services. Change settings there, not in the dashboard, where the next sync would overwrite them. Automatic syncing is off: after merging, review and approve the plan on the Blueprint in Render. Secret values (`sync: false`) are set in Render, never in the file.
 
-The backend runs a single uvicorn worker on purpose: the `slowapi` auth rate limiter keeps its counters in process memory.
-
 ## Authentication
 
-The API uses JWT-based authentication. All routes except `/api/v1/auth/register` and `/api/v1/auth/login` require a valid Bearer token.
+Sign-in is Supabase Auth, one user per project: sign-ups are off, and the user is added by hand under Authentication → Users. The web app and iOS sign in with Supabase and send its access token as a Bearer token; the backend checks it against the project's public signing keys (`SUPABASE_URL`). Every route but `/api/health` needs one.
 
-| Endpoint | Method | Description |
-|---|---|---|
-| `/api/v1/auth/register` | POST | Create a new user account |
-| `/api/v1/auth/login` | POST | Authenticate and receive an access token; sets an HttpOnly refresh-token cookie |
-| `/api/v1/auth/refresh` | POST | Exchange the refresh-token cookie for a new access token |
-| `/api/v1/auth/logout` | POST | Clear the refresh-token cookie |
-| `/api/v1/auth/me` | GET | Return the currently authenticated user |
-
-Access tokens expire after 60 minutes (configurable via `ACCESS_TOKEN_EXPIRE_MINUTES`). The refresh token is stored as an HttpOnly cookie scoped to `/api/v1/auth` and expires after 30 days (configurable via `REFRESH_TOKEN_EXPIRE_DAYS`). In production, ensure `SECRET_KEY` is set to a strong random value — the app will refuse to start otherwise.
+Locally, copy `frontend/.env.example` to `frontend/.env.local` and fill in the staging project's URL and publishable key.
 
 ## Monthly close workflow
 

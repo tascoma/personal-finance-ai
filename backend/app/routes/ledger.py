@@ -4,7 +4,8 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
-from app.dependencies import DbSession, get_current_user
+from app.dependencies import DbSession
+from app.dependencies.auth import get_current_user_id
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -15,7 +16,7 @@ from app.schemas.period import PeriodRead
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["ledger"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["ledger"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/ledger", response_model=LedgerResponse)

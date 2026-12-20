@@ -28,7 +28,7 @@ async def seeded_accounts(session_factory):
 
 
 async def test_list_accounts_empty(client: AsyncClient):
-    response = await client.get("/api/v1/accounts")
+    response = await client.get("/api/accounts")
     assert response.status_code == 200
     assert response.json() == []
 
@@ -36,7 +36,7 @@ async def test_list_accounts_empty(client: AsyncClient):
 async def test_list_accounts_excludes_inactive_and_orders_by_code(
     client: AsyncClient, seeded_accounts
 ):
-    response = await client.get("/api/v1/accounts")
+    response = await client.get("/api/accounts")
     assert response.status_code == 200
     body = response.json()
 
@@ -48,12 +48,12 @@ async def test_list_accounts_excludes_inactive_and_orders_by_code(
 async def test_list_accounts_requires_auth():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        response = await c.get("/api/v1/accounts")
+        response = await c.get("/api/accounts")
     assert response.status_code == 401
 
 
 async def test_list_accounts_include_inactive(client: AsyncClient, seeded_accounts):
-    response = await client.get("/api/v1/accounts?include_inactive=true")
+    response = await client.get("/api/accounts?include_inactive=true")
     assert response.status_code == 200
     codes = [a["account_code"] for a in response.json()]
     assert codes == [100101, 400101, 900999]  # 900999 inactive now included
@@ -67,14 +67,14 @@ async def test_create_account_success(client: AsyncClient):
         "sub_category": "Cash",
         "normal_balance": "debit",
     }
-    response = await client.post("/api/v1/accounts", json=payload)
+    response = await client.post("/api/accounts", json=payload)
     assert response.status_code == 201
     body = response.json()
     assert body["account_code"] == 100200
     assert body["is_active"] is True
     assert body["is_memo"] is False
 
-    listing = await client.get("/api/v1/accounts")
+    listing = await client.get("/api/accounts")
     assert 100200 in [a["account_code"] for a in listing.json()]
 
 
@@ -86,7 +86,7 @@ async def test_create_account_duplicate_code_conflict(client: AsyncClient, seede
         "sub_category": "Cash",
         "normal_balance": "debit",
     }
-    response = await client.post("/api/v1/accounts", json=payload)
+    response = await client.post("/api/accounts", json=payload)
     assert response.status_code == 409
 
 
@@ -98,39 +98,39 @@ async def test_create_account_invalid_type_rejected(client: AsyncClient):
         "sub_category": "Cash",
         "normal_balance": "debit",
     }
-    response = await client.post("/api/v1/accounts", json=payload)
+    response = await client.post("/api/accounts", json=payload)
     assert response.status_code == 422
 
 
 async def test_create_account_requires_auth():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        response = await c.post("/api/v1/accounts", json={})
+        response = await c.post("/api/accounts", json={})
     assert response.status_code == 401
 
 
 async def test_archive_account_hides_from_default_list(client: AsyncClient, seeded_accounts):
-    response = await client.patch("/api/v1/accounts/100101", json={"is_active": False})
+    response = await client.patch("/api/accounts/100101", json={"is_active": False})
     assert response.status_code == 200
     assert response.json()["is_active"] is False
 
-    default = await client.get("/api/v1/accounts")
+    default = await client.get("/api/accounts")
     assert 100101 not in [a["account_code"] for a in default.json()]
 
-    with_inactive = await client.get("/api/v1/accounts?include_inactive=true")
+    with_inactive = await client.get("/api/accounts?include_inactive=true")
     assert 100101 in [a["account_code"] for a in with_inactive.json()]
 
 
 async def test_restore_account(client: AsyncClient, seeded_accounts):
-    response = await client.patch("/api/v1/accounts/900999", json={"is_active": True})
+    response = await client.patch("/api/accounts/900999", json={"is_active": True})
     assert response.status_code == 200
-    default = await client.get("/api/v1/accounts")
+    default = await client.get("/api/accounts")
     assert 900999 in [a["account_code"] for a in default.json()]
 
 
 async def test_update_account_fields(client: AsyncClient, seeded_accounts):
     response = await client.patch(
-        "/api/v1/accounts/100101",
+        "/api/accounts/100101",
         json={"account_name": "Primary Checking", "sub_category": "Operating Cash"},
     )
     assert response.status_code == 200
@@ -141,7 +141,7 @@ async def test_update_account_fields(client: AsyncClient, seeded_accounts):
 
 
 async def test_update_account_not_found(client: AsyncClient):
-    response = await client.patch("/api/v1/accounts/999999", json={"account_name": "X"})
+    response = await client.patch("/api/accounts/999999", json={"account_name": "X"})
     assert response.status_code == 404
 
 
@@ -165,11 +165,11 @@ async def _seed_line_in_period(session_factory, account_code: int, period_status
 
 async def test_archive_blocked_with_open_period_activity(client, session_factory, seeded_accounts):
     await _seed_line_in_period(session_factory, 100101, "open")
-    response = await client.patch("/api/v1/accounts/100101", json={"is_active": False})
+    response = await client.patch("/api/accounts/100101", json={"is_active": False})
     assert response.status_code == 409
     assert "open period" in response.json()["detail"]
     # Account is left active.
-    listing = await client.get("/api/v1/accounts")
+    listing = await client.get("/api/accounts")
     assert 100101 in [a["account_code"] for a in listing.json()]
 
 
@@ -177,7 +177,7 @@ async def test_archive_allowed_when_activity_only_in_closed_period(
     client, session_factory, seeded_accounts
 ):
     await _seed_line_in_period(session_factory, 100101, "closed")
-    response = await client.patch("/api/v1/accounts/100101", json={"is_active": False})
+    response = await client.patch("/api/accounts/100101", json={"is_active": False})
     assert response.status_code == 200
     assert response.json()["is_active"] is False
 
@@ -187,6 +187,6 @@ async def test_edit_other_fields_allowed_with_open_period_activity(
 ):
     """The guard only blocks archiving — editing other fields stays allowed."""
     await _seed_line_in_period(session_factory, 100101, "open")
-    response = await client.patch("/api/v1/accounts/100101", json={"account_name": "Renamed"})
+    response = await client.patch("/api/accounts/100101", json={"account_name": "Renamed"})
     assert response.status_code == 200
     assert response.json()["account_name"] == "Renamed"

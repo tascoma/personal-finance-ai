@@ -1,13 +1,10 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '../contexts/AuthContext'
-import { loginUser } from '../api/auth'
-import { ApiError } from '../api/client'
+import { supabase } from '../api/supabase'
 import SvgIcon from '../components/SvgIcon'
 import BrandMark from '../components/BrandMark'
 
 export default function LoginPage() {
-  const { login } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -18,15 +15,13 @@ export default function LoginPage() {
     e.preventDefault()
     setError(null)
     setLoading(true)
-    try {
-      const { access_token } = await loginUser(email, password)
-      login(access_token)
-      navigate('/', { replace: true })
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Login failed')
-    } finally {
-      setLoading(false)
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+    setLoading(false)
+    if (error) {
+      setError(error.message)
+      return
     }
+    navigate('/', { replace: true })
   }
 
   return (

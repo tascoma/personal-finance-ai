@@ -66,7 +66,7 @@ def test_the_model_is_loaded_before_the_first_request(use_key):
 def test_server_starts_without_a_gateway_key(use_key):
     use_key(None)
     with TestClient(app) as client:
-        assert client.get("/health").status_code == 200
+        assert client.get("/api/health").status_code == 200
 
 
 def test_server_starts_and_logs_why_if_loading_fails(
@@ -77,7 +77,7 @@ def test_server_starts_and_logs_why_if_loading_fails(
 
     monkeypatch.setattr(models, "get_model", fail)
     with TestClient(app) as client:
-        assert client.get("/health").status_code == 200
+        assert client.get("/api/health").status_code == 200
     assert "broken library" in caplog.text
 
 

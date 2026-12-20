@@ -45,30 +45,32 @@ Layering is strict and one-directional: **routes → services → models / agent
   etc.), operating on SQLAlchemy models via an injected `AsyncSession`.
 - `models/` — SQLAlchemy 2.0 ORM classes: `Account`, `Period`, `Document`,
   `RawTransaction`, `JournalEntry`/`JournalLine`, `StatedBalance`,
-  `Reconciliation`, `ReviewQueue`, `User`, `DeviceToken`.
+  `Reconciliation`, `ReviewQueue`, `DeviceToken`.
 - `schemas/` — Pydantic v2 request/response models. Never merged with `models/`.
-- `dependencies/` — `Depends()` factories for the DB session, current user,
+- `dependencies/` — `Depends()` factories for the DB session, signed-in user id,
   and agents. No module-level singletons.
 - `core/` — `config.py` (env-driven `Settings`), `logging.py`
-  (`configure_logging()`), `ratelimit.py` (slowapi `limiter`).
+  (`configure_logging()`).
 
 ### Request pipeline
 
-`RequestIdMiddleware` → `SecurityHeadersMiddleware` → `SlowAPIMiddleware` →
-`CORSMiddleware` → routed handler. Every request gets an `x-request-id`
+`RequestIdMiddleware` → `SecurityHeadersMiddleware` → routed handler. Every
+route is under `/api`; the browser calls its own origin (Vite's proxy locally,
+a Render rewrite when deployed), so there's no CORS. Every request gets an `x-request-id`
 (client-supplied or minted), stored in a `ContextVar` and included in every log
 line for that request, then echoed back in the response header.
 
 ### Auth
 
-JWT-based: short-lived Bearer access tokens + a long-lived refresh token in an
-HttpOnly cookie scoped to `/api/v1/auth`. `services/auth.py` owns hashing, JWT
-issuance/decoding, and user lookups; routes only translate `AuthError` into
-HTTP responses. `get_current_user` (in `dependencies/`) protects routes.
+Supabase Auth. The web app (`supabase-js`) and iOS (`supabase-swift`) sign in
+with Supabase and send its access token as `Authorization: Bearer`. The backend
+only checks it: `services/auth.py` verifies the signature against the project's
+public keys (JWKS, ES256/RS256 only) plus `aud`, `iss`, `exp` and `sub`, and
+`CurrentUserId` / `get_current_user_id` (in `dependencies/auth.py`) protects
+every route but `/api/health`. No passwords or tokens are issued or stored here.
 
-**Single-user model.** Registration is closed by default
-(`ALLOW_REGISTRATION=false`); the one operator account is created via
-`backend/scripts/create_user.py`. Resource tables have no `user_id` and the
+**Single-user model.** Sign-ups are off in each Supabase project and the one
+user is added by hand (Authentication → Users). Resource tables have no `user_id` and the
 backend connects with full DB privileges (no Postgres RLS) — everything is
 implicitly owned by that one account. This is deliberate, not an oversight:
 adding real multi-user support requires retrofitting `user_id` + ownership
@@ -207,10 +209,8 @@ XcodeGen source of truth; the `.xcodeproj` is generated and gitignored.
 
 ## Security notes
 
-- Rate limiting (`slowapi`) on auth endpoints only counts correctly under a
-  single uvicorn worker — the in-memory limiter state isn't shared across
-  workers.
 - Security headers (`X-Content-Type-Options`, `X-Frame-Options`,
-  `Referrer-Policy`, HSTS in production) are applied to every response via
-  `SecurityHeadersMiddleware`.
-- API docs (`/docs`, `/redoc`, `/openapi.json`) are disabled in production.
+  `Referrer-Policy`) are applied to every response via
+  `SecurityHeadersMiddleware`. HSTS comes from the prod frontend.
+- API docs (`/docs`, `/openapi.json`) are served on the backend's own URL, as in
+  webapp. They sit outside `/api`, so the frontends don't pass them on.

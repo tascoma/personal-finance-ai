@@ -1,206 +1,99 @@
-"""Tests for auth endpoints and protected route enforcement."""
+import re
+import time
+import uuid
+from types import SimpleNamespace
 
-import pytest_asyncio
-from httpx import AsyncClient
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 
-from app.core.config import get_settings
+from app.main import app
+from app.services import auth as auth_service
 
-REGISTER_PAYLOAD = {"email": "test@example.com", "password": "securepassword"}
-LOGIN_PAYLOAD = REGISTER_PAYLOAD
+client = TestClient(app)
 
-
-@pytest_asyncio.fixture
-async def auth_client(anon_client: AsyncClient):
-    """Client with a valid Bearer token pre-loaded."""
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    token = resp.json()["access_token"]
-    anon_client.headers.update({"Authorization": f"Bearer {token}"})
-    return anon_client
-
-
-# ── Register ──────────────────────────────────────────────────────────────────
+URL = "https://example.supabase.co"
+KEY = ec.generate_private_key(ec.SECP256R1())
+USER = uuid.uuid4()
 
 
-async def test_register_creates_user(anon_client: AsyncClient):
-    resp = await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    assert resp.status_code == 201
-    data = resp.json()
-    assert data["email"] == REGISTER_PAYLOAD["email"]
-    assert "user_id" in data
-    assert "hashed_password" not in data
+class FakeJwks:
+    def get_signing_key_from_jwt(self, token: str):
+        jwt.get_unverified_header(token)  # raises on garbage, like the real client
+        return SimpleNamespace(key=KEY.public_key())
 
 
-async def test_register_duplicate_email_returns_409(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    assert resp.status_code == 409
+@pytest.fixture(autouse=True)
+def supabase(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth_service, "get_settings", lambda: SimpleNamespace(supabase_url=URL))
+    monkeypatch.setattr(auth_service, "_jwks_client", lambda url: FakeJwks())
 
 
-async def test_register_short_password_returns_422(anon_client: AsyncClient):
-    resp = await anon_client.post(
-        "/api/v1/auth/register", json={"email": "a@b.com", "password": "short"}
-    )
-    assert resp.status_code == 422
+def make_token(key=KEY, algorithm="ES256", **changes) -> str:
+    claims = {
+        "sub": str(USER),
+        "aud": "authenticated",
+        "iss": f"{URL}/auth/v1",
+        "exp": int(time.time()) + 60,
+    } | changes
+    return jwt.encode({k: v for k, v in claims.items() if v is not None}, key, algorithm)
 
 
-async def test_register_returns_404_when_disabled(anon_client: AsyncClient, monkeypatch):
-    """Public registration must be closed by default for single-user deployments."""
-    monkeypatch.setattr(get_settings(), "allow_registration", False)
-    resp = await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    assert resp.status_code == 404
+def test_valid_token_returns_user_id():
+    assert auth_service.verify_access_token(make_token()) == USER
 
 
-# ── Login ─────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "token",
+    [
+        "garbage",
+        make_token(exp=int(time.time()) - 60),
+        make_token(exp=None),
+        make_token(aud="other"),
+        make_token(iss="https://other.supabase.co/auth/v1"),
+        make_token(sub="not-a-uuid"),
+        make_token(is_anonymous=True),
+        make_token(key=ec.generate_private_key(ec.SECP256R1())),
+        make_token(key="x" * 32, algorithm="HS256"),
+    ],
+    ids=[
+        "garbage", "expired", "no-exp", "audience", "issuer", "subject", "anonymous", "key", "hs256",
+    ],
+)
+def test_bad_tokens_get_401(token: str):
+    with pytest.raises(auth_service.InvalidToken):
+        auth_service.verify_access_token(token)
+    response = client.get("/api/accounts", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
 
 
-async def test_login_returns_access_token(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "access_token" in body
-    assert body["token_type"] == "bearer"
+# Every route but the health check, with each path parameter filled in.
+PROTECTED = [
+    (method, re.sub(r"{(\w+)}", lambda m: "1" if m[1].endswith("code") else str(uuid.uuid4()), route.path))
+    for route in app.routes
+    if isinstance(route, APIRoute) and route.path != "/api/health"
+    for method in route.methods
+]
 
 
-async def test_login_sets_refresh_cookie(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    assert "refresh_token" in resp.cookies
+def test_routes_are_found():
+    assert len(PROTECTED) > 20
 
 
-async def test_login_bad_password_returns_401(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    resp = await anon_client.post(
-        "/api/v1/auth/login", json={**LOGIN_PAYLOAD, "password": "wrongpass"}
-    )
-    assert resp.status_code == 401
+@pytest.mark.parametrize(("method", "path"), PROTECTED, ids=[f"{m} {p}" for m, p in PROTECTED])
+def test_every_route_needs_a_token(method: str, path: str):
+    response = client.request(method, path)
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Please sign in"}
 
 
-async def test_login_rate_limited(anon_client: AsyncClient, monkeypatch):
-    """Per-IP rate limit returns 429 once the threshold is exceeded."""
-    from app.core.ratelimit import limiter
-
-    # Low limit for this test; a fresh storage bucket so prior tests don't count.
-    monkeypatch.setattr(get_settings(), "auth_rate_limit", "3/minute")
-    limiter.reset()
-
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    statuses = [
-        (await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)).status_code
-        for _ in range(4)
-    ]
-    assert statuses[:3] == [200, 200, 200]
-    assert statuses[3] == 429
+def test_health_needs_no_token():
+    assert client.get("/api/health").status_code == 200
 
 
-async def test_login_unknown_and_wrong_password_are_indistinguishable(anon_client: AsyncClient):
-    """No account enumeration: an unknown email and a wrong password return the
-    same status and the same generic message."""
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-
-    unknown = await anon_client.post(
-        "/api/v1/auth/login", json={"email": "nobody@example.com", "password": "securepassword"}
-    )
-    wrong = await anon_client.post(
-        "/api/v1/auth/login", json={**LOGIN_PAYLOAD, "password": "wrongpass"}
-    )
-    assert unknown.status_code == wrong.status_code == 401
-    assert unknown.json()["detail"] == wrong.json()["detail"] == "Invalid credentials"
-
-
-async def test_register_overlong_password_returns_422(anon_client: AsyncClient):
-    """Passwords beyond bcrypt's 72-byte limit are rejected at the schema, not 500."""
-    resp = await anon_client.post(
-        "/api/v1/auth/register", json={"email": "a@b.com", "password": "p" * 73}
-    )
-    assert resp.status_code == 422
-
-
-async def test_security_headers_present(anon_client: AsyncClient):
-    resp = await anon_client.get("/health")
-    assert resp.headers["X-Content-Type-Options"] == "nosniff"
-    assert resp.headers["X-Frame-Options"] == "DENY"
-    assert resp.headers["Referrer-Policy"] == "no-referrer"
-
-
-# ── Refresh ───────────────────────────────────────────────────────────────────
-
-
-async def test_refresh_issues_new_access_token(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/refresh")
-    assert resp.status_code == 200
-    assert "access_token" in resp.json()
-
-
-async def test_refresh_without_cookie_returns_401(anon_client: AsyncClient):
-    resp = await anon_client.post("/api/v1/auth/refresh")
-    assert resp.status_code == 401
-
-
-# ── Protected routes ──────────────────────────────────────────────────────────
-
-
-async def test_protected_route_without_token_returns_4xx(anon_client: AsyncClient):
-    resp = await anon_client.get("/api/v1/accounts")
-    assert resp.status_code in (401, 403)
-
-
-async def test_protected_route_with_token_succeeds(auth_client: AsyncClient):
-    resp = await auth_client.get("/api/v1/accounts")
-    assert resp.status_code == 200
-
-
-async def test_me_returns_user_info(auth_client: AsyncClient):
-    resp = await auth_client.get("/api/v1/auth/me")
-    assert resp.status_code == 200
-    assert resp.json()["email"] == REGISTER_PAYLOAD["email"]
-
-
-# ── Logout ────────────────────────────────────────────────────────────────────
-
-
-async def test_logout_clears_cookie(anon_client: AsyncClient):
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    resp = await anon_client.post("/api/v1/auth/logout")
-    assert resp.status_code == 204
-
-
-async def test_logout_invalidates_refresh_token(anon_client: AsyncClient):
-    """Refresh token must be rejected after logout (server-side revocation)."""
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    await anon_client.post("/api/v1/auth/logout")
-    resp = await anon_client.post("/api/v1/auth/refresh")
-    assert resp.status_code == 401
-
-
-# ── Token type security ───────────────────────────────────────────────────────
-
-
-async def test_refresh_token_rejected_as_bearer(anon_client: AsyncClient):
-    """A refresh token must not be accepted as a Bearer access token."""
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    login_resp = await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    refresh_token = login_resp.cookies.get("refresh_token")
-    assert refresh_token is not None
-
-    resp = await anon_client.get(
-        "/api/v1/auth/me", headers={"Authorization": f"Bearer {refresh_token}"}
-    )
-    assert resp.status_code == 401
-
-
-async def test_access_token_rejected_as_refresh_cookie(anon_client: AsyncClient):
-    """An access token must not be accepted at the /refresh endpoint."""
-    await anon_client.post("/api/v1/auth/register", json=REGISTER_PAYLOAD)
-    login_resp = await anon_client.post("/api/v1/auth/login", json=LOGIN_PAYLOAD)
-    access_token = login_resp.json()["access_token"]
-
-    # Manually set the refresh_token cookie to the access token value
-    anon_client.cookies.set("refresh_token", access_token)
-    resp = await anon_client.post("/api/v1/auth/refresh")
-    assert resp.status_code == 401
+def test_unset_supabase_url_fails_closed(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(auth_service, "get_settings", lambda: SimpleNamespace(supabase_url=None))
+    headers = {"Authorization": f"Bearer {make_token()}"}
+    assert client.get("/api/accounts", headers=headers).status_code == 503

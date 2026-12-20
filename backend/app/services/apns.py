@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 import httpx
-from jose import jwt
+import jwt
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

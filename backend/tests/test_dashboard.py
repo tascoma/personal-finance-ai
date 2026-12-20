@@ -74,7 +74,7 @@ async def closed_period_with_entries(session_factory):
 
 
 async def test_dashboard_empty_returns_no_data(client: AsyncClient):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     body = response.json()
     assert body["has_data"] is False
@@ -87,7 +87,7 @@ async def test_dashboard_empty_returns_no_data(client: AsyncClient):
 async def test_dashboard_aggregates_closed_period_entries(
     client: AsyncClient, closed_period_with_entries
 ):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     body = response.json()
 
@@ -107,12 +107,12 @@ async def test_dashboard_aggregates_closed_period_entries(
 async def test_dashboard_year_filter(client: AsyncClient, closed_period_with_entries):
     _, year = closed_period_with_entries
 
-    in_year = await client.get("/api/v1/dashboard", params={"year": year})
+    in_year = await client.get("/api/dashboard", params={"year": year})
     assert Decimal(in_year.json()["total_income"]) == Decimal("3000.00")
 
     # Filtering to a year with no closed periods zeroes out income but
     # has_data stays true because the underlying balance-sheet lines exist.
-    other = await client.get("/api/v1/dashboard", params={"year": year + 5})
+    other = await client.get("/api/dashboard", params={"year": year + 5})
     assert other.status_code == 200
     assert Decimal(other.json()["total_income"]) == Decimal("0")
     assert other.json()["period_bars"] == []
@@ -122,7 +122,7 @@ async def test_dashboard_unknown_period_filter_returns_empty_aggregates(
     client: AsyncClient, closed_period_with_entries
 ):
     bogus = uuid.uuid4()
-    response = await client.get("/api/v1/dashboard", params={"period_id": str(bogus)})
+    response = await client.get("/api/dashboard", params={"period_id": str(bogus)})
     assert response.status_code == 200
     assert Decimal(response.json()["total_income"]) == Decimal("0")
     assert response.json()["period_bars"] == []
@@ -191,7 +191,7 @@ async def closed_period_with_lifestyle(session_factory):
 async def test_dashboard_lifestyle_and_category_series(
     client: AsyncClient, closed_period_with_lifestyle
 ):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     body = response.json()
 
@@ -282,7 +282,7 @@ async def two_closed_periods_with_assets(session_factory):
 async def test_dashboard_asset_composition_excludes_memo(
     client: AsyncClient, two_closed_periods_with_assets
 ):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     body = response.json()
 
@@ -302,7 +302,7 @@ async def test_dashboard_asset_composition_excludes_memo(
 async def test_dashboard_asset_series_per_period_per_subcat(
     client: AsyncClient, two_closed_periods_with_assets
 ):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     body = response.json()
 
     series = body["asset_series"]
@@ -383,7 +383,7 @@ async def open_seed_then_closed_period(session_factory):
 async def test_dashboard_includes_open_seed_period_in_balance_sheet(
     client: AsyncClient, open_seed_then_closed_period
 ):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     body = response.json()
 
     # Cumulative through Apr = 5000 (seed) + 3000 (paycheck) = 8000 Cash.
@@ -475,7 +475,7 @@ def _buckets(section: list[dict]) -> dict[str, Decimal]:
 async def test_money_flow_income_grouped_and_sorted(
     client: AsyncClient, closed_period_with_mixed_income
 ):
-    body = (await client.get("/api/v1/dashboard")).json()
+    body = (await client.get("/api/dashboard")).json()
     income = body["money_flow"]["income"]
 
     assert [b["category"] for b in income] == [
@@ -491,7 +491,7 @@ async def test_money_flow_income_sums_to_total_income(
     client: AsyncClient, closed_period_with_mixed_income
 ):
     """Also proves the excluded OCI entry carried no real income."""
-    body = (await client.get("/api/v1/dashboard")).json()
+    body = (await client.get("/api/dashboard")).json()
     total = sum(Decimal(b["amount"]) for b in body["money_flow"]["income"])
     assert total == Decimal(body["total_income"]) == Decimal("9000.00")
 
@@ -499,7 +499,7 @@ async def test_money_flow_income_sums_to_total_income(
 async def test_money_flow_excludes_oci_entry_whole(
     client: AsyncClient, closed_period_with_mixed_income
 ):
-    body = (await client.get("/api/v1/dashboard")).json()
+    body = (await client.get("/api/dashboard")).json()
     flow = body["money_flow"]
 
     # The 900 unrealized gain is still reported as OCI...
@@ -512,14 +512,14 @@ async def test_money_flow_excludes_oci_entry_whole(
 async def test_money_flow_nets_contra_income(
     client: AsyncClient, closed_period_with_mixed_income
 ):
-    body = (await client.get("/api/v1/dashboard")).json()
+    body = (await client.get("/api/dashboard")).json()
 
     # Realized gain 1500 less the debit-normal capital loss 500 — not 2000.
     assert _buckets(body["money_flow"]["income"])["Investment Income"] == Decimal("1000.00")
 
 
 async def test_money_flow_empty_without_activity(client: AsyncClient):
-    body = (await client.get("/api/v1/dashboard")).json()
+    body = (await client.get("/api/dashboard")).json()
     assert body["money_flow"] == {"income": [], "expenses": [], "fund_flows": []}
 
 
@@ -528,11 +528,11 @@ async def test_money_flow_scoped_by_year(
 ):
     _period_id, year = closed_period_with_entries
 
-    flow = (await client.get(f"/api/v1/dashboard?year={year}")).json()["money_flow"]
+    flow = (await client.get(f"/api/dashboard?year={year}")).json()["money_flow"]
     assert [b["category"] for b in flow["income"]] == ["Earned"]
     assert Decimal(flow["income"][0]["amount"]) == Decimal("3000.00")
 
-    empty = (await client.get(f"/api/v1/dashboard?year={year - 1}")).json()["money_flow"]
+    empty = (await client.get(f"/api/dashboard?year={year - 1}")).json()["money_flow"]
     assert empty["income"] == []
 
 
@@ -625,7 +625,7 @@ async def closed_period_with_full_flows(session_factory):
 
 async def test_money_flow_balances(client: AsyncClient, closed_period_with_full_flows):
     """The identity the whole model exists to guarantee. Exact, not approximate."""
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
 
     income = sum(Decimal(b["amount"]) for b in flow["income"])
     expenses = sum(Decimal(b["amount"]) for b in flow["expenses"])
@@ -639,7 +639,7 @@ async def test_money_flow_includes_noncash_income(
     client: AsyncClient, closed_period_with_full_flows
 ):
     """The employer match has no cash leg, so the old cash-gated logic missed it."""
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
 
     assert _buckets(flow["income"])["Employer Benefits"] == Decimal("500.00")
     # 1000 payroll deduction + 500 match, both landing in the same asset.
@@ -649,7 +649,7 @@ async def test_money_flow_includes_noncash_income(
 async def test_money_flow_includes_debt_principal(
     client: AsyncClient, closed_period_with_full_flows
 ):
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
     assert _buckets(flow["fund_flows"])["Long-Term Debt"] == Decimal("1200.00")
 
 
@@ -657,7 +657,7 @@ async def test_money_flow_cash_decrease_is_negative(
     client: AsyncClient, closed_period_with_full_flows
 ):
     """Spending past income makes cash a source, not a use — a negative bucket."""
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
 
     # 8000 in, less 400 groceries, 1200 principal and a 7000 buy.
     assert _buckets(flow["fund_flows"])["Cash & Cash Equivalents"] == Decimal("-600.00")
@@ -667,7 +667,7 @@ async def test_money_flow_excludes_opening_balance_entry(
     client: AsyncClient, closed_period_with_full_flows
 ):
     """The 5000 equity seed would otherwise inflate cash and unbalance the model."""
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
 
     assert _buckets(flow["fund_flows"])["Cash & Cash Equivalents"] == Decimal("-600.00")
     assert "Contributed Capital" not in _buckets(flow["fund_flows"])
@@ -676,14 +676,14 @@ async def test_money_flow_excludes_opening_balance_entry(
 async def test_money_flow_excludes_memo_entry(
     client: AsyncClient, closed_period_with_full_flows
 ):
-    flow = (await client.get("/api/v1/dashboard")).json()["money_flow"]
+    flow = (await client.get("/api/dashboard")).json()["money_flow"]
     assert "Memo" not in _buckets(flow["fund_flows"])
 
 
 async def test_dashboard_requires_auth():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        response = await c.get("/api/v1/dashboard")
+        response = await c.get("/api/dashboard")
     assert response.status_code == 401
 
 
@@ -791,7 +791,7 @@ def _sum(section: list[dict]) -> Decimal:
 
 
 async def test_paycheck_flow_balances(client: AsyncClient, closed_period_with_paystub):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
     take_home = Decimal(flow["take_home"])
 
     # All paystub income (employee + employer) == take-home + everything withheld.
@@ -801,7 +801,7 @@ async def test_paycheck_flow_balances(client: AsyncClient, closed_period_with_pa
 
 
 async def test_paycheck_take_home_is_net_cash(client: AsyncClient, closed_period_with_paystub):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
 
     assert Decimal(flow["take_home"]) == Decimal("6300.00")
     # Gross is the 9000 employee earnings only — employer match/stock are listed
@@ -817,7 +817,7 @@ async def test_paycheck_take_home_is_net_cash(client: AsyncClient, closed_period
 async def test_paycheck_hsa_is_a_deduction_not_take_home(
     client: AsyncClient, closed_period_with_paystub
 ):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
     ded = _buckets(flow["deductions"])
 
     # HSA cash withheld pre-tax, so it lowers take-home like any tax; labeled
@@ -830,7 +830,7 @@ async def test_paycheck_hsa_is_a_deduction_not_take_home(
 async def test_paycheck_employer_contribs_flow_through_deductions(
     client: AsyncClient, closed_period_with_paystub
 ):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
 
     # Employer money is its own income inflow, keyed by savings destination...
     assert _buckets(flow["employer"]) == {
@@ -845,7 +845,7 @@ async def test_paycheck_employer_contribs_flow_through_deductions(
 
 
 async def test_paycheck_cash_saved_is_a_use(client: AsyncClient, closed_period_with_paystub):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
     uses = _buckets(flow["uses"])
 
     assert uses["Housing"] == Decimal("2000.00")
@@ -893,7 +893,7 @@ async def closed_period_with_overspend(session_factory):
 async def test_paycheck_drawdown_when_overspending(
     client: AsyncClient, closed_period_with_overspend
 ):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
 
     assert Decimal(flow["take_home"]) == Decimal("3000.00")
     assert _buckets(flow["drawdowns"]) == {"Cash & Cash Equivalents": Decimal("2000.00")}
@@ -903,7 +903,7 @@ async def test_paycheck_drawdown_when_overspending(
 
 
 async def test_paycheck_flow_empty_without_activity(client: AsyncClient):
-    flow = (await client.get("/api/v1/dashboard")).json()["paycheck_flow"]
+    flow = (await client.get("/api/dashboard")).json()["paycheck_flow"]
     assert flow == {
         "earnings": [], "deductions": [], "employer": [],
         "take_home": "0.00", "other_income": [], "drawdowns": [], "uses": [],
@@ -968,7 +968,7 @@ async def test_dashboard_money_strings_all_have_two_decimal_places(
     Walk the whole response rather than naming fields, so a field added as
     float later is caught too.
     """
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
 
     money_keys = {

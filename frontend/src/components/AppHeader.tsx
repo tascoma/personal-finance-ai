@@ -1,12 +1,10 @@
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import SvgIcon from './SvgIcon'
 import SearchPalette from './SearchPalette'
 import UserAvatar from './UserAvatar'
 import BrandMark from './BrandMark'
 import { useAuth } from '../contexts/AuthContext'
-import { getMe } from '../api/auth'
 import type { Period } from '../types'
 import { fmtPeriod } from '../utils/format'
 
@@ -15,13 +13,7 @@ interface Props {
 }
 
 export default function AppHeader({ activePeriod }: Props) {
-  const { logout, token } = useAuth()
-  const { data: me } = useQuery({
-    queryKey: ['auth-me'],
-    queryFn: getMe,
-    enabled: !!token,
-    staleTime: Infinity,
-  })
+  const { logout, email } = useAuth()
 
   const [searchOpen, setSearchOpen] = useState(false)
 
@@ -95,10 +87,8 @@ export default function AppHeader({ activePeriod }: Props) {
         </button>
 
         <div className="header-user">
-          <UserAvatar email={me?.email} initials={initials} />
-          {me && (
-            <span className="header-user-email">{me.email}</span>
-          )}
+          <UserAvatar email={email ?? undefined} initials={initials} />
+          {email && <span className="header-user-email">{email}</span>}
           <button className="btn btn-ghost btn-sm" onClick={logout}>
             Sign out
           </button>

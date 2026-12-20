@@ -3,7 +3,8 @@ import logging
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import String, cast, exists, select
 
-from app.dependencies import DbSession, get_current_user
+from app.dependencies import DbSession
+from app.dependencies.auth import get_current_user_id
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -13,7 +14,7 @@ from app.schemas.search import SearchHit, SearchResponse
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["search"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["search"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/search", response_model=SearchResponse)

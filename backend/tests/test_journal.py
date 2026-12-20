@@ -329,7 +329,7 @@ async def test_post_entry_balance_is_verified():
 
 
 async def test_journal_page_renders(client, journal_period):
-    response = await client.get(f"/api/v1/periods/{journal_period.period_id}/journal")
+    response = await client.get(f"/api/periods/{journal_period.period_id}/journal")
     assert response.status_code == 200
     data = response.json()
     assert "period" in data
@@ -341,7 +341,7 @@ async def test_post_route_creates_entries(client, journal_period, session_factor
     doc = await _make_doc(session_factory, journal_period.period_id, source_code=100101)
     await _make_txn(session_factory, doc, "GROCERIES", Decimal("-40.00"), 520101)
 
-    response = await client.post(f"/api/v1/periods/{journal_period.period_id}/post")
+    response = await client.post(f"/api/periods/{journal_period.period_id}/post")
     assert response.status_code == 200
     assert response.json()["count"] == 1
 
@@ -352,7 +352,7 @@ async def test_post_route_creates_entries(client, journal_period, session_factor
 
 async def test_post_route_blocked_outside_journal_phase(client, open_period):
     """POST /post is blocked when period is not pending_close."""
-    response = await client.post(f"/api/v1/periods/{open_period.period_id}/post")
+    response = await client.post(f"/api/periods/{open_period.period_id}/post")
     assert response.status_code == 400
     assert "journal phase" in response.json()["detail"].lower()
 
@@ -361,9 +361,9 @@ async def test_journal_page_shows_posted_entries(client, journal_period, session
     doc = await _make_doc(session_factory, journal_period.period_id, source_code=100101)
     await _make_txn(session_factory, doc, "COFFEE", Decimal("-5.00"), 520101)
 
-    await client.post(f"/api/v1/periods/{journal_period.period_id}/post")
+    await client.post(f"/api/periods/{journal_period.period_id}/post")
 
-    response = await client.get(f"/api/v1/periods/{journal_period.period_id}/journal")
+    response = await client.get(f"/api/periods/{journal_period.period_id}/journal")
     assert response.status_code == 200
     data = response.json()
     assert any("COFFEE" in e["description"] for e in data["entries"])
@@ -476,7 +476,7 @@ async def test_delete_non_user_entry_raises(session_factory, open_period):
 
 async def test_create_manual_entry_route(client, open_period, session_factory):
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/journal/entries",
+        f"/api/periods/{open_period.period_id}/journal/entries",
         json={
             "entry_date": "2026-01-20",
             "description": "Prepaid Insurance",
@@ -498,7 +498,7 @@ async def test_create_manual_entry_route(client, open_period, session_factory):
 
 async def test_create_manual_entry_route_unbalanced(client, open_period):
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/journal/entries",
+        f"/api/periods/{open_period.period_id}/journal/entries",
         json={
             "entry_date": "2026-01-20",
             "description": "Bad",
@@ -528,7 +528,7 @@ async def test_delete_manual_entry_route(client, open_period, session_factory):
         )
 
     response = await client.delete(
-        f"/api/v1/periods/{open_period.period_id}/journal/entries/{entry.entry_id}"
+        f"/api/periods/{open_period.period_id}/journal/entries/{entry.entry_id}"
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
@@ -611,10 +611,10 @@ async def test_unpost_document_route(client, journal_period, session_factory):
     """POST /unpost removes staged/approved transactions from a document."""
     doc = await _make_doc(session_factory, journal_period.period_id, doc_type="credit_card", source_code=100101)
     await _make_txn(session_factory, doc, "CC CHARGE", Decimal("-50.00"), 520101)
-    await client.post(f"/api/v1/periods/{journal_period.period_id}/post")
+    await client.post(f"/api/periods/{journal_period.period_id}/post")
 
     response = await client.post(
-        f"/api/v1/periods/{journal_period.period_id}/documents/{doc.document_id}/unpost"
+        f"/api/periods/{journal_period.period_id}/documents/{doc.document_id}/unpost"
     )
     assert response.status_code == 200
 
@@ -630,7 +630,7 @@ async def test_unpost_document_route_no_staged_returns_zero(client, open_period,
     """Unpost with no staged/approved transactions returns count=0."""
     doc = await _make_doc(session_factory, open_period.period_id, source_code=100101)
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/documents/{doc.document_id}/unpost"
+        f"/api/periods/{open_period.period_id}/documents/{doc.document_id}/unpost"
     )
     assert response.status_code == 200
     assert response.json()["count"] == 0

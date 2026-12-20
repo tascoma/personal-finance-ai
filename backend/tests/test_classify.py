@@ -11,13 +11,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion
 from app.core.config import get_settings
-from app.dependencies import get_current_user
+from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
-from app.models.user import User
 from app.services import classify as classify_service
 from app.services import period as period_service
 
@@ -226,11 +225,11 @@ async def client(session_factory, monkeypatch):
         "app.services.classify.run_classifier",
         AsyncMock(return_value=ClassifierOutput(suggestions=[])),
     )
-    async def _mock_user() -> User:
-        return User(user_id=uuid.uuid4(), email="test@test.com", hashed_password="", is_active=True)
+    def _mock_user() -> uuid.UUID:
+        return uuid.uuid4()
 
     app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_user] = _mock_user
+    app.dependency_overrides[get_current_user_id] = _mock_user
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", follow_redirects=True) as c:
         yield c
@@ -238,7 +237,7 @@ async def client(session_factory, monkeypatch):
 
 
 async def test_journal_page_renders(client, journal_period):
-    response = await client.get(f"/api/v1/periods/{journal_period.period_id}/journal")
+    response = await client.get(f"/api/periods/{journal_period.period_id}/journal")
     assert response.status_code == 200
     data = response.json()
     assert "period" in data
@@ -247,13 +246,13 @@ async def test_journal_page_renders(client, journal_period):
 
 
 async def test_classify_route_returns_count(client, journal_period):
-    response = await client.post(f"/api/v1/periods/{journal_period.period_id}/classify")
+    response = await client.post(f"/api/periods/{journal_period.period_id}/classify")
     assert response.status_code == 200
     assert "count" in response.json()
 
 
 async def test_classify_route_returns_zero_when_nothing_to_classify(client, open_period):
-    response = await client.post(f"/api/v1/periods/{open_period.period_id}/classify")
+    response = await client.post(f"/api/periods/{open_period.period_id}/classify")
     assert response.status_code == 200
     assert response.json() == {"count": 0}
 
@@ -274,7 +273,7 @@ async def test_approve_reject_route(client, journal_period, session_factory):
     txn = await _add_staged_txn(session_factory, doc, "MARKET", Decimal("-30.00"))
 
     response = await client.post(
-        f"/api/v1/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}/approve"
+        f"/api/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}/approve"
     )
     assert response.status_code == 200
     async with session_factory() as session:
@@ -282,7 +281,7 @@ async def test_approve_reject_route(client, journal_period, session_factory):
     assert updated.status == "approved"
 
     response = await client.delete(
-        f"/api/v1/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}"
+        f"/api/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}"
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
@@ -307,7 +306,7 @@ async def test_update_account_route(client, journal_period, session_factory):
     txn = await _add_staged_txn(session_factory, doc, "SHOP", Decimal("-12.00"))
 
     response = await client.patch(
-        f"/api/v1/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}/account",
+        f"/api/periods/{journal_period.period_id}/transactions/{txn.raw_txn_id}/account",
         json={"account_code": 520101},
     )
     assert response.status_code == 200

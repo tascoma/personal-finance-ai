@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, select, update
 
-from app.dependencies import DbSession, get_current_user, get_period_or_404
+from app.dependencies import DbSession, get_period_or_404
+from app.dependencies.auth import get_current_user_id
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
@@ -22,7 +23,7 @@ from app.services import document as document_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["transactions"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["transactions"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/periods/{period_id}/transactions", response_model=list[RawTransactionRead])

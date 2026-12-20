@@ -1,14 +1,17 @@
-const BASE = '/api/v1'
+import { supabase } from './supabase'
 
-let _getToken: () => string | null = () => null
-let _onUnauthorized: () => void = () => {}
+const BASE = '/api'
 
-export function configureClient(
-  getToken: () => string | null,
-  onUnauthorized: () => void,
-): void {
-  _getToken = getToken
-  _onUnauthorized = onUnauthorized
+/** The signed-in user's access token, refreshed by Supabase when it's about to expire. */
+async function authHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession()
+  const token = data.session?.access_token
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+/** The backend refused the token: sign out here, which shows the sign-in page. */
+async function onUnauthorized(): Promise<void> {
+  await supabase.auth.signOut({ scope: 'local' })
 }
 
 class ApiError extends Error {
@@ -25,25 +28,21 @@ async function request<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const isFormData = options.body instanceof FormData
-  const token = _getToken()
-  const authHeaders: Record<string, string> = token
-    ? { Authorization: `Bearer ${token}` }
-    : {}
+  const auth = await authHeaders()
 
   const res = await fetch(`${BASE}${path}`, {
     ...options,
-    credentials: 'include',
     headers: isFormData
-      ? { ...authHeaders, ...(options.headers as Record<string, string> ?? {}) }
+      ? { ...auth, ...(options.headers as Record<string, string> ?? {}) }
       : {
           'Content-Type': 'application/json',
-          ...authHeaders,
+          ...auth,
           ...(options.headers as Record<string, string> ?? {}),
         },
   })
 
   if (res.status === 401) {
-    _onUnauthorized()
+    await onUnauthorized()
     throw new ApiError(401, 'Unauthorized')
   }
 
@@ -82,18 +81,14 @@ export function del<T>(path: string): Promise<T> {
 }
 
 export async function* streamPost<T>(path: string, body?: unknown): AsyncGenerator<T> {
-  const token = _getToken()
-  const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
-
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...authHeaders },
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
     body: JSON.stringify(body ?? {}),
   })
 
   if (res.status === 401) {
-    _onUnauthorized()
+    await onUnauthorized()
     throw new ApiError(401, 'Unauthorized')
   }
   if (!res.ok) {

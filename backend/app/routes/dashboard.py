@@ -4,7 +4,8 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 
 from app.core.money import money_str
-from app.dependencies import DbSession, get_current_user
+from app.dependencies import DbSession
+from app.dependencies.auth import get_current_user_id
 from app.schemas.api_responses import (
     AssetCompositionPoint,
     AssetSeriesPoint,
@@ -25,7 +26,7 @@ from app.services.period import get_current_open_period
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["dashboard"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["dashboard"], dependencies=[Depends(get_current_user_id)])
 
 
 def _flow_point(bucket: dashboard_service.MoneyFlowBucket) -> MoneyFlowBucketPoint:

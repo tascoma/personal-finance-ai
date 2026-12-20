@@ -1,6 +1,6 @@
 # Document storage
 
-**Status:** in progress. Code merged in PR #47 and deployed to staging and prod; both are backfilled, and `backend/uploads/` and `documents.file_path` are removed. Deploying that and the staging check are left.
+**Status:** in progress. Code merged in PRs #47 and #49 and deployed to staging and prod (both at `5b306173bd77`); both are backfilled, and `backend/uploads/` and `documents.file_path` are removed. The staging check is left.
 
 ## Goal
 

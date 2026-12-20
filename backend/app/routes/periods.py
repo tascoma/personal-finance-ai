@@ -8,11 +8,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
 from app.agents._base import AgentError
-from app.dependencies import DbSession, get_current_user, get_period_or_404
+from app.dependencies import DbSession, get_period_or_404
+from app.dependencies.auth import CurrentUserId, get_current_user_id
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.models.user import User
 from app.schemas.account import AccountRead
 from app.schemas.api_responses import (
     OperationResult,
@@ -33,7 +33,7 @@ from app.services import stated_balance as stated_balance_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["periods"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["periods"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/periods", response_model=list[PeriodRead])
@@ -134,7 +134,7 @@ async def update_period_status(
     period_id: uuid.UUID,
     body: StatusUpdateRequest,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    user_id: CurrentUserId,
 ) -> PeriodRead:
     try:
         period = await period_service.update_status(db, period_id, body.new_status)
@@ -148,7 +148,7 @@ async def update_period_status(
     if body.new_status == "pending_close":
         background_tasks.add_task(
             apns_service.notify_user_background,
-            current_user.user_id,
+            user_id,
             title="Ready to close",
             body=f"Period {period.period_start:%b %Y} is ready to close.",
             extra={"period_id": str(period_id), "kind": "period_pending_close"},

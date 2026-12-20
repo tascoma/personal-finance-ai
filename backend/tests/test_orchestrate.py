@@ -513,7 +513,7 @@ async def test_route_returns_orchestration_result(
     )
 
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/orchestrate-parse"
+        f"/api/periods/{open_period.period_id}/orchestrate-parse"
     )
     assert response.status_code == 200
     body = response.json()
@@ -530,6 +530,6 @@ async def test_route_returns_502_when_orchestrator_agent_fails(
     )
 
     response = await client.post(
-        f"/api/v1/periods/{open_period.period_id}/orchestrate-parse"
+        f"/api/periods/{open_period.period_id}/orchestrate-parse"
     )
     assert response.status_code == 502

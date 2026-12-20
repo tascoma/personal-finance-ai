@@ -201,7 +201,7 @@ async def test_reopen_non_closed_period_rejected(session_factory):
 
 
 async def test_list_periods_empty(client: AsyncClient):
-    response = await client.get("/api/v1/periods")
+    response = await client.get("/api/periods")
     assert response.status_code == 200
     assert response.json() == []
 
@@ -209,18 +209,18 @@ async def test_list_periods_empty(client: AsyncClient):
 async def test_list_periods_pagination(client: AsyncClient):
     # Three periods, returned newest-first by period_start.
     for month in (1, 2, 3):
-        await client.post("/api/v1/periods", json={"year": 2026, "month": month})
+        await client.post("/api/periods", json={"year": 2026, "month": month})
 
-    page1 = await client.get("/api/v1/periods?limit=2")
+    page1 = await client.get("/api/periods?limit=2")
     assert [p["period_start"] for p in page1.json()] == ["2026-03-01", "2026-02-01"]
-    page2 = await client.get("/api/v1/periods?limit=2&offset=2")
+    page2 = await client.get("/api/periods?limit=2&offset=2")
     assert [p["period_start"] for p in page2.json()] == ["2026-01-01"]
     # Omitting limit returns all rows (unchanged default behavior).
-    assert len((await client.get("/api/v1/periods")).json()) == 3
+    assert len((await client.get("/api/periods")).json()) == 3
 
 
 async def test_create_period_via_api(client: AsyncClient):
-    response = await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    response = await client.post("/api/periods", json={"year": 2026, "month": 4})
     assert response.status_code == 201
     data = response.json()
     assert data["period_start"] == "2026-04-01"
@@ -228,25 +228,25 @@ async def test_create_period_via_api(client: AsyncClient):
 
 
 async def test_create_duplicate_period_returns_400(client: AsyncClient):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
-    response = await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
+    response = await client.post("/api/periods", json={"year": 2026, "month": 4})
     assert response.status_code == 400
     assert "already exists" in response.json()["detail"]
 
 
 async def test_period_detail_404(client: AsyncClient):
-    response = await client.get("/api/v1/periods/00000000-0000-0000-0000-000000000000")
+    response = await client.get("/api/periods/00000000-0000-0000-0000-000000000000")
     assert response.status_code == 404
 
 
 async def test_advance_status_via_api(client: AsyncClient, session_factory):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
 
     async with session_factory() as session:
         period = await session.scalar(select(Period))
 
     response = await client.post(
-        f"/api/v1/periods/{period.period_id}/status",
+        f"/api/periods/{period.period_id}/status",
         json={"new_status": "pending_review"},
     )
     assert response.status_code == 200
@@ -254,12 +254,12 @@ async def test_advance_status_via_api(client: AsyncClient, session_factory):
 
 
 async def test_advance_status_illegal_skip_returns_400(client: AsyncClient, session_factory):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
     async with session_factory() as session:
         period = await session.scalar(select(Period))
 
     response = await client.post(
-        f"/api/v1/periods/{period.period_id}/status",
+        f"/api/periods/{period.period_id}/status",
         json={"new_status": "closed"},
     )
     assert response.status_code == 400
@@ -293,12 +293,12 @@ async def test_delete_period_removes_stored_files(session_factory, store):
 
 
 async def test_delete_period_via_api(client: AsyncClient, session_factory):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
     async with session_factory() as session:
         period = await session.scalar(select(Period))
     pid = period.period_id
 
-    response = await client.delete(f"/api/v1/periods/{pid}")
+    response = await client.delete(f"/api/periods/{pid}")
     assert response.status_code == 200
     assert response.json() == {"ok": True}
 
@@ -308,21 +308,21 @@ async def test_delete_period_via_api(client: AsyncClient, session_factory):
 
 
 async def test_reopen_period_via_api(client: AsyncClient, session_factory):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
     async with session_factory() as session:
         period = await session.scalar(select(Period))
     pid = period.period_id
 
     for target in ("pending_review", "pending_close", "closed"):
-        await client.post(f"/api/v1/periods/{pid}/status", json={"new_status": target})
+        await client.post(f"/api/periods/{pid}/status", json={"new_status": target})
 
-    response = await client.post(f"/api/v1/periods/{pid}/reopen")
+    response = await client.post(f"/api/periods/{pid}/reopen")
     assert response.status_code == 200
     assert response.json()["status"] == "open"
 
 
 async def test_dashboard_empty_state(client: AsyncClient):
-    response = await client.get("/api/v1/dashboard")
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     data = response.json()
     assert data["active_period"] is None
@@ -330,8 +330,8 @@ async def test_dashboard_empty_state(client: AsyncClient):
 
 
 async def test_dashboard_surfaces_current_open_period(client: AsyncClient):
-    await client.post("/api/v1/periods", json={"year": 2026, "month": 4})
-    response = await client.get("/api/v1/dashboard")
+    await client.post("/api/periods", json={"year": 2026, "month": 4})
+    response = await client.get("/api/dashboard")
     assert response.status_code == 200
     data = response.json()
     assert data["active_period"] is not None

@@ -3,7 +3,8 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query
 
-from app.dependencies import DbSession, get_current_user
+from app.dependencies import DbSession
+from app.dependencies.auth import get_current_user_id
 from app.schemas.api_responses import (
     BalanceSheetPivotResponse,
     BalanceSheetPivotRowSchema,
@@ -18,7 +19,7 @@ from app.services import statements as stmt_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["statements"], dependencies=[Depends(get_current_user)])
+router = APIRouter(tags=["statements"], dependencies=[Depends(get_current_user_id)])
 
 
 @router.get("/statements/balance-sheet", response_model=BalanceSheetPivotResponse)

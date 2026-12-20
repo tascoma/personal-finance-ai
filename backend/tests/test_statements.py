@@ -275,7 +275,7 @@ async def test_aggregate_combines_periods(session_factory):
 
 
 async def test_balance_sheet_endpoint_renders_empty(client):
-    response = await client.get("/api/v1/statements/balance-sheet")
+    response = await client.get("/api/statements/balance-sheet")
     assert response.status_code == 200
     data = response.json()
     assert "assets" in data
@@ -287,7 +287,7 @@ async def test_balance_sheet_endpoint_renders_empty(client):
 
 async def test_income_statement_endpoint_renders_with_data(client, session_factory):
     await _seed_period_with_entries(session_factory, 2026, 1)
-    response = await client.get("/api/v1/statements/income")
+    response = await client.get("/api/statements/income")
     assert response.status_code == 200
     data = response.json()
     assert data["total_income"] == "3000.00"
@@ -300,7 +300,7 @@ async def test_income_statement_endpoint_renders_with_data(client, session_facto
 
 async def test_income_statement_period_filter(client, session_factory):
     period = await _seed_period_with_entries(session_factory, 2026, 1)
-    response = await client.get(f"/api/v1/statements/income?period_id={period.period_id}")
+    response = await client.get(f"/api/statements/income?period_id={period.period_id}")
     assert response.status_code == 200
     data = response.json()
     assert data["total_income"] == "3000.00"
@@ -308,7 +308,7 @@ async def test_income_statement_period_filter(client, session_factory):
 
 async def test_income_statement_aggregate_when_no_period_filter(client, session_factory):
     await _seed_period_with_entries(session_factory, 2026, 1)
-    response = await client.get("/api/v1/statements/income")
+    response = await client.get("/api/statements/income")
     assert response.status_code == 200
     data = response.json()
     assert data["range_label"] == "All Periods"
@@ -316,7 +316,7 @@ async def test_income_statement_aggregate_when_no_period_filter(client, session_
 
 async def test_cashflow_endpoint_renders(client, session_factory):
     await _seed_period_with_entries(session_factory, 2026, 1)
-    response = await client.get("/api/v1/statements/cashflow")
+    response = await client.get("/api/statements/cashflow")
     assert response.status_code == 200
     data = response.json()
     assert "operating_total" in data

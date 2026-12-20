@@ -1,67 +1,83 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
+import type { Session } from '@supabase/supabase-js'
 import { AuthProvider, useAuth } from '../AuthContext'
 
-vi.mock('../../api/auth', () => ({
-  refreshToken: vi.fn(),
-  logoutUser: vi.fn(),
-}))
+type Listener = (event: string, session: Session | null) => void
+let listener: Listener | null = null
+const unsubscribe = vi.fn()
 
-vi.mock('../../api/client', () => ({
-  configureClient: vi.fn(),
-  ApiError: class ApiError extends Error {
-    constructor(public status: number, public detail: string) {
-      super(detail)
-    }
+vi.mock('../../api/supabase', () => ({
+  supabase: {
+    auth: {
+      onAuthStateChange: (cb: Listener) => {
+        listener = cb
+        return { data: { subscription: { unsubscribe } } }
+      },
+      signOut: vi.fn().mockResolvedValue({ error: null }),
+    },
   },
 }))
 
-import { refreshToken } from '../../api/auth'
+import { supabase } from '../../api/supabase'
+
+const session = { access_token: 'abc123', user: { email: 'me@example.com' } } as Session
 
 function TestConsumer() {
-  const { token, isLoading } = useAuth()
+  const { token, email, isLoading, logout } = useAuth()
   if (isLoading) return <div>loading</div>
-  return <div>{token ?? 'no-token'}</div>
+  return (
+    <button onClick={logout}>
+      {token ?? 'no-token'} {email ?? 'no-email'}
+    </button>
+  )
+}
+
+function renderProvider() {
+  return render(
+    <AuthProvider>
+      <TestConsumer />
+    </AuthProvider>,
+  )
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  listener = null
 })
 
 describe('AuthProvider', () => {
-  it('shows loading state while refresh is in flight', async () => {
-    vi.mocked(refreshToken).mockReturnValue(new Promise(() => {})) // never resolves
-    render(
-      <AuthProvider>
-        <TestConsumer />
-      </AuthProvider>,
-    )
+  it('shows loading until Supabase reports the stored session', () => {
+    renderProvider()
     expect(screen.getByText('loading')).toBeInTheDocument()
   })
 
-  it('sets token when refresh succeeds', async () => {
-    vi.mocked(refreshToken).mockResolvedValue({ access_token: 'abc123', token_type: 'bearer' })
-    render(
-      <AuthProvider>
-        <TestConsumer />
-      </AuthProvider>,
-    )
-    await waitFor(() => expect(screen.getByText('abc123')).toBeInTheDocument())
+  it('exposes the session token and email', () => {
+    renderProvider()
+    act(() => listener!('INITIAL_SESSION', session))
+    expect(screen.getByText('abc123 me@example.com')).toBeInTheDocument()
   })
 
-  it('shows no-token when refresh fails', async () => {
-    vi.mocked(refreshToken).mockRejectedValue(new Error('401'))
-    render(
-      <AuthProvider>
-        <TestConsumer />
-      </AuthProvider>,
-    )
-    await waitFor(() => expect(screen.getByText('no-token')).toBeInTheDocument())
+  it('has no token when signed out', () => {
+    renderProvider()
+    act(() => listener!('INITIAL_SESSION', null))
+    expect(screen.getByText('no-token no-email')).toBeInTheDocument()
+  })
+
+  it('signs out locally on logout', () => {
+    renderProvider()
+    act(() => listener!('INITIAL_SESSION', session))
+    act(() => screen.getByRole('button').click())
+    expect(supabase.auth.signOut).toHaveBeenCalledWith({ scope: 'local' })
+  })
+
+  it('unsubscribes on unmount', () => {
+    renderProvider().unmount()
+    expect(unsubscribe).toHaveBeenCalled()
   })
 
   it('throws when useAuth is used outside AuthProvider', () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(() => render(<TestConsumer />)).toThrow('useAuth must be used inside AuthProvider')
-    consoleError.mockRestore()
   })
 })
