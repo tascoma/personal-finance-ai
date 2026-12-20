@@ -37,13 +37,17 @@ Where a month really is lives in the data already: pending documents, staged / a
 ## Decisions
 
 ### Private terms in a table
-Names and street addresses have no pattern a regex can find, so the scrubber redacts them from a list of literal terms. Today that list is the `PII_IDENTITY_TERMS` env var, which:
+Names and street addresses have no pattern a regex can find, so the scrubber redacts them from a list of literal terms. Short account numbers slip through too: card numbers are caught by Luhn, labelled numbers ("Account Number …") and any number of 9+ digits by pattern, but an unlabelled 6–8 digit account, member or loan number reaches the model. Today that list is the `PII_IDENTITY_TERMS` env var, which:
 - fails silently: unset, the app starts and names reach the model. It's set on staging and local but not on prod;
 - must be set by hand per environment, and can't be read back through the Render MCP;
 - needs a redeploy to change, and can't hold a term with a comma.
 
 Instead:
-- **Table** `pii_terms (term text primary key, created_at)`. The migration enables RLS and revokes anon access like the other tables. It never holds values: migrations are committed.
+- **Table** `pii_terms (term text primary key, kind text, created_at)`, with `kind` one of:
+  - `name`: names and street addresses, replaced with `[NAME]` (as today);
+  - `number`: account, member and loan numbers, replaced with `[ACCT ••1234]`. The last 4 stay because the router matches statements to accounts on them. Digits match with optional spaces or dashes between them, never inside a longer number, and run before the generic long-number rule.
+- **No card numbers.** A Luhn-valid 13–19 digit value is refused with the reason: Luhn already catches every real card number, and storing one would put cardholder data in the database (PCI). Number terms are shown masked (`••1234`) once saved.
+- The migration enables RLS and revokes anon access like the other tables. It never holds values: migrations are committed.
 - **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both (terms from `pii_terms`, keep terms from accounts) and pass them in. `pii_identity_terms` and `pii_identity_term_list` leave settings, and `PII_IDENTITY_TERMS` leaves `render.yaml` and `.env.example`.
 - **Editing:** a "Private terms" list on the Accounts page; `GET`, `POST` and `DELETE /pii-terms`.
 - **Fails loudly:** an empty table is a warning on the Ingest step ("No private terms set: names will reach the model"). Until step 4, the Period detail page shows it.
@@ -136,7 +140,7 @@ Review edits (account, approve, reject, manual entries), reopen, unpost, targete
 
 Each step is one PR (5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
 
-0. **Private terms table.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Tests: names in a term are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools); an empty table logs and shows the warning. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
+0. **Private terms table.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; an empty table logs and shows the warning. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
