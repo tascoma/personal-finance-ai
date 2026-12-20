@@ -58,6 +58,8 @@ CREDIT_ALIASES: tuple[str, ...] = (
     "credit", "credits", "deposit", "deposits", "money in", "payment", "payments",
 )
 STATUS_ALIASES: tuple[str, ...] = ("status", "transaction status")
+# A running balance after each row. Only read for a suggestion, never posted.
+BALANCE_ALIASES: tuple[str, ...] = ("balance", "running balance", "ledger balance")
 
 # Everything else — "pending", "authorized", "hold" — is a row the bank may still
 # reverse, and posting it would double-count once the settled row arrives.
@@ -73,6 +75,31 @@ DATE_FORMATS: tuple[str, ...] = (
 )
 
 
+class MappedTxn(ExtractedTxn):
+    """A row from a mapped file. `balance` is the export's running balance, when it has one."""
+
+    balance: Decimal | None = None
+
+
+def closing_balance(txns: Sequence[ExtractedTxn], on_or_before: date) -> Decimal | None:
+    """The running balance on the latest row dated on or before `on_or_before`.
+
+    Goes by date, not by place in the file: exports may list newest first. Among rows
+    on the same date, the one listed last in date order is taken (first, in a
+    newest-first file).
+    """
+    rows = [t for t in txns if isinstance(t, MappedTxn) and t.balance is not None]
+    if not rows:
+        return None
+    if rows[0].txn_date > rows[-1].txn_date:
+        rows.reverse()  # newest first: make it oldest first
+    dated = [t for t in rows if t.txn_date <= on_or_before]
+    if not dated:
+        return None
+    latest = max(t.txn_date for t in dated)
+    return [t for t in dated if t.txn_date == latest][-1].balance
+
+
 @dataclass(frozen=True)
 class ColumnMapping:
     """A resolved layout: which column means what, and how to read its sign."""
@@ -85,6 +112,7 @@ class ColumnMapping:
     debit_is_negative: bool = True
     status_col: str | None = None
     posted_values: tuple[str, ...] = POSTED_VALUES
+    balance_col: str | None = None
 
 
 def _norm(s: Any) -> str:
@@ -158,6 +186,7 @@ def _resolve_columns(headers: Sequence[str]) -> ColumnMapping | None:
             desc_cols=(desc_col,),
             amount_col=amount_col,
             status_col=_pick(headers, STATUS_ALIASES),
+            balance_col=_pick(headers, BALANCE_ALIASES),
         )
     if debit_col and credit_col:
         return ColumnMapping(
@@ -166,6 +195,7 @@ def _resolve_columns(headers: Sequence[str]) -> ColumnMapping | None:
             debit_col=debit_col,
             credit_col=credit_col,
             status_col=_pick(headers, STATUS_ALIASES),
+            balance_col=_pick(headers, BALANCE_ALIASES),
         )
     return None
 
@@ -201,6 +231,16 @@ def _row_amount(mapping: ColumnMapping, row: Sequence[Any], idx: dict[str, int])
     return credit - debit if mapping.debit_is_negative else debit - credit
 
 
+def _row_balance(mapping: ColumnMapping, row: Sequence[Any], idx: dict[str, int]) -> Decimal | None:
+    """The running balance after this row, or None when there's no balance column or it's blank."""
+    if not mapping.balance_col:
+        return None
+    try:
+        return _coerce_amount(_cell(row, idx[mapping.balance_col]))
+    except ParseError:
+        return None
+
+
 def _apply_mapping(
     mapping: ColumnMapping, headers: Sequence[str], data_rows: Sequence[Sequence[Any]]
 ) -> list[ExtractedTxn]:
@@ -208,7 +248,7 @@ def _apply_mapping(
         c
         for c in (
             mapping.date_col, *mapping.desc_cols, mapping.amount_col,
-            mapping.debit_col, mapping.credit_col, mapping.status_col,
+            mapping.debit_col, mapping.credit_col, mapping.status_col, mapping.balance_col,
         )
         if c is not None and c not in headers
     ]
@@ -247,7 +287,14 @@ def _apply_mapping(
             continue
         if not description or amount is None:
             continue
-        results.append(ExtractedTxn(txn_date=txn_date, description=description, amount=amount))
+        results.append(
+            MappedTxn(
+                txn_date=txn_date,
+                description=description,
+                amount=amount,
+                balance=_row_balance(mapping, row, idx),
+            )
+        )
 
     if skipped_unposted:
         logger.info("Skipped %d non-posted row(s) via %r", skipped_unposted, mapping.status_col)

@@ -705,6 +705,89 @@ async def test_parse_route_blocked_for_closed_period(
     assert "closed" in response.json()["detail"].lower()
 
 
+# ── statement balance ────────────────────────────────────────────────────────
+
+
+async def _csv_doc(session_factory, period, store, contents: str, document_type: str, source: int):
+    key = f"{period.period_id}/{document_type}.csv"
+    store.files[key] = _text(contents)
+    async with session_factory() as session:
+        doc = Document(
+            period_id=period.period_id,
+            document_type=document_type,
+            file_name=f"{document_type}.csv",
+            storage_key=key,
+            source_account_code=source,
+            parse_status="pending",
+        )
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+    return doc
+
+
+async def _parse_and_get(session_factory, document_id) -> Document:
+    async with session_factory() as session:
+        await parse_service.parse_document(session, document_id)
+        await session.commit()
+    async with session_factory() as session:
+        return await session.get(Document, document_id)
+
+
+async def test_bank_statement_balance_is_the_last_row_in_the_period(
+    session_factory, open_period, store
+):
+    doc = await _csv_doc(
+        session_factory, open_period, store,
+        "Date,Description,ChkRef,Amount,Balance\n"
+        "1/2/26,COFFEE SHOP,,($5.00),$995.00\n"
+        "1/30/26,GROCERY STORE,,($45.00),$950.00\n"
+        "2/2/26,NEXT MONTH,,($50.00),$900.00\n",  # after period_end (Jan 31)
+        "bank_statement", 100101,
+    )
+    assert (await _parse_and_get(session_factory, doc.document_id)).statement_balance == Decimal("950.00")
+
+
+async def test_bank_statement_without_a_balance_column_has_no_statement_balance(
+    session_factory, open_period, store
+):
+    doc = await _csv_doc(
+        session_factory, open_period, store,
+        "Date,Description,Amount\n1/2/26,COFFEE SHOP,($5.00)\n",
+        "bank_statement", 100101,
+    )
+    assert (await _parse_and_get(session_factory, doc.document_id)).statement_balance is None
+
+
+async def test_credit_card_balance_column_is_not_trusted(session_factory, open_period, store):
+    doc = await _csv_doc(
+        session_factory, open_period, store,
+        "Date,Description,Amount,Balance\n1/2/26,COFFEE SHOP,($5.00),$995.00\n",
+        "credit_card", 200101,
+    )
+    parsed = await _parse_and_get(session_factory, doc.document_id)
+    assert parsed.parse_status == "complete"
+    assert parsed.statement_balance is None
+
+
+async def test_reparse_replaces_the_statement_balance(session_factory, open_period, store):
+    doc = await _csv_doc(
+        session_factory, open_period, store,
+        "Date,Description,Amount,Balance\n1/2/26,COFFEE SHOP,($5.00),$995.00\n",
+        "bank_statement", 100101,
+    )
+    assert (await _parse_and_get(session_factory, doc.document_id)).statement_balance == Decimal("995.00")
+
+    store.files[doc_key(open_period, "bank_statement")] = _text(
+        "Date,Description,Amount,Balance\n1/2/26,COFFEE SHOP,($5.00),$123.45\n"
+    )
+    assert (await _parse_and_get(session_factory, doc.document_id)).statement_balance == Decimal("123.45")
+
+
+def doc_key(period, document_type: str) -> str:
+    return f"{period.period_id}/{document_type}.csv"
+
+
 # ── mortgage statement tests ──────────────────────────────────────────────────
 
 
@@ -1080,3 +1163,23 @@ async def test_parse_fails_when_file_is_missing_from_store(
         await session.rollback()
         refreshed = await session.get(Document, csv_document.document_id)
         assert refreshed.parse_status == "pending"
+
+
+@pytest.mark.parametrize("principal_balance, expected", [(Decimal("250000.00"), Decimal("250000.00")), (None, None)])
+async def test_mortgage_statement_balance_is_its_principal_balance(
+    session_factory, mortgage_document, monkeypatch, principal_balance, expected
+):
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: "stub mortgage text")
+    stub_agent(monkeypatch, mortgage_agent,
+        AsyncMock(return_value=ExtractedMortgage(
+            payment_date=date(2026, 1, 1),
+            principal=Decimal("450.00"),
+            interest=Decimal("1200.00"),
+            escrow=Decimal("350.00"),
+            property_tax=Decimal("0"),
+            home_insurance=Decimal("0"),
+            principal_balance=principal_balance,
+        )),
+    )
+    parsed = await _parse_and_get(session_factory, mortgage_document.document_id)
+    assert parsed.statement_balance == expected

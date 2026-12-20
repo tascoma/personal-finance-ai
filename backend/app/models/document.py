@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -39,6 +40,10 @@ class Document(Base):
     )
     parsed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     llm_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The balance the statement printed: a bank export's running balance on its last
+    # row in the period, or a mortgage statement's outstanding principal. The Balances
+    # step suggests it.
+    statement_balance: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )

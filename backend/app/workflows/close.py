@@ -29,6 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
+from app.agents.reconciliation import ReconciliationAnalysis
 from app.agents.router import AccountChoice, DocumentDigest, DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
@@ -658,21 +659,54 @@ async def _reconcile_step(db: AsyncSession, period: Period, balances_done: bool)
     return _step("reconcile", f"Gaps on {names}", done=not gaps)
 
 
-async def _suggested_balances(db: AsyncSession, period: Period) -> list[SuggestedBalance]:
-    """Last month's stated balance, for each account with none yet and no activity this month.
+async def _statement_balances(db: AsyncSession, period: Period) -> dict[int, SuggestedBalance]:
+    """What this month's statements printed, by the account it's the balance of.
 
-    Investment and retirement accounts are left out: their value moves with the
-    market whether or not anything was posted. Memo accounts too (they're a snapshot).
+    A bank export's balance is its source account's; a mortgage statement's is the
+    loan's. When two statements cover one account, the one parsed last wins.
+    """
+    docs = await db.scalars(
+        select(Document)
+        .where(
+            Document.period_id == period.period_id,
+            Document.parse_status == "complete",
+            Document.statement_balance.is_not(None),
+        )
+        .order_by(Document.parsed_at)
+    )
+    found: dict[int, SuggestedBalance] = {}
+    for doc in docs:
+        code = (
+            parse_service.MORTGAGE_LOAN_ACCOUNT
+            if doc.document_type == "mortgage_statement"
+            else doc.source_account_code
+        )
+        if code is not None:
+            found[code] = SuggestedBalance(
+                account_code=code, stated_balance=doc.statement_balance, source="statement"
+            )
+    return found
+
+
+async def _suggested_balances(db: AsyncSession, period: Period) -> list[SuggestedBalance]:
+    """A balance for each account with none stated yet: what a statement printed, or
+    else last month's stated balance when the account had no activity this month.
+
+    Carrying forward leaves out investment and retirement accounts, whose value moves
+    with the market whether or not anything was posted, and memo accounts (a snapshot).
     """
     stated = {b.account_code for b in await stated_balance_service.list_balances(db, period.period_id)}
+    unstated = [a for a in await _reconciled_accounts(db) if a.account_code not in stated]
+    from_statements = await _statement_balances(db, period)
+    suggestions = [from_statements[a.account_code] for a in unstated if a.account_code in from_statements]
     codes = [
         a.account_code
-        for a in await _reconciled_accounts(db)
-        if a.account_code not in stated
+        for a in unstated
+        if a.account_code not in from_statements
         and a.sub_category not in recon_service.INVESTMENT_SUBCATEGORIES
     ]
     if not codes:
-        return []
+        return suggestions
     last_month = (period.period_start - timedelta(days=1)).replace(day=1)
     previous = dict(
         (
@@ -691,7 +725,7 @@ async def _suggested_balances(db: AsyncSession, period: Period) -> list[Suggeste
             .distinct()
         )
     )
-    return [
+    return suggestions + [
         SuggestedBalance(account_code=code, stated_balance=previous[code], source="carried_forward")
         for code in codes
         if code in previous and code not in active
@@ -746,12 +780,13 @@ async def reconcile(
     period: Period,
     background_tasks: BackgroundTasks | None = None,
     user_id: uuid.UUID | None = None,
-) -> None:
+) -> ReconciliationAnalysis | None:
     """Reconcile, and clear each investment gap with an unrealized G/L entry, in one transaction.
 
     A gap on an investment or retirement account is market movement, so it's posted
     rather than reported. When every account ties out, the user's devices are told
-    the month can close.
+    the month can close; when gaps remain, the reconciliation agent explains them.
+    Returns its analysis, or None when there's nothing to explain or it failed.
     """
     balances_step = await _balances_step(db, period)
     if not balances_step.done:
@@ -767,7 +802,15 @@ async def reconcile(
     clean = all(r.status == "reconciled" for r in rows)
     await db.commit()
 
-    if clean and background_tasks is not None and user_id is not None:
+    if not clean:
+        try:
+            return await recon_service.analyze_gaps(db, period)
+        except AgentError:
+            # The reconciliation is saved; the user can run the analysis again.
+            logger.warning("Analysis after reconcile failed for period %s", period.period_id)
+            return None
+
+    if background_tasks is not None and user_id is not None:
         # Background-scheduled so the response doesn't wait on APNs.
         background_tasks.add_task(
             apns_service.notify_user_background,
@@ -776,6 +819,7 @@ async def reconcile(
             body=f"Period {period.period_start:%b %Y} is ready to close.",
             extra={"period_id": str(period.period_id), "kind": "period_ready_to_close"},
         )
+    return None
 
 
 async def finish(db: AsyncSession, period: Period) -> None:

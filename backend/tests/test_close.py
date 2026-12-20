@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.paystub import paystub_agent
+from app.agents.reconciliation import AccountAnalysis, ReconciliationAnalysis, reconciliation_agent
 from app.agents.router import DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
@@ -30,6 +31,7 @@ from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.services import apns as apns_service
 from app.services import classify as classify_service
+from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services.scrub import PrivateTerm
 from app.workflows import close
@@ -847,6 +849,87 @@ async def test_balances_suggest_last_month_only_for_quiet_non_investment_account
     assert _steps(state)["balances"].blocked_reason == "3 accounts need a stated balance"
 
 
+async def _statement_doc(
+    factory, period, *, balance, source=100101, document_type="bank_statement", parse_status="complete",
+    name="stmt.csv",
+) -> Document:
+    async with factory() as session:
+        doc = Document(
+            period_id=period.period_id,
+            document_type=document_type,
+            file_name=name,
+            source_account_code=source,
+            parse_status=parse_status,
+            statement_balance=Decimal(balance),
+        )
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+    return doc
+
+
+async def _add_mortgage_account(factory) -> None:
+    async with factory() as session:
+        session.add(Account(
+            account_code=parse_service.MORTGAGE_LOAN_ACCOUNT, account_name="Mortgage Payable",
+            account_type="Liability", sub_category="Loans", normal_balance="credit",
+            is_memo=False, is_active=True,
+        ))
+        await session.commit()
+
+
+def _suggestions(state) -> dict:
+    return {s.account_code: (s.stated_balance, s.source) for s in state.suggested_balances}
+
+
+async def test_balances_suggest_a_bank_statements_balance_for_its_account(session_factory, open_period):
+    await _statement_doc(session_factory, open_period, balance="321.00")
+    state = await _state(session_factory, open_period.period_id)
+    assert _suggestions(state)[100101] == (Decimal("321.00"), "statement")
+
+
+async def test_balances_suggest_a_mortgage_statements_balance_for_the_loan(session_factory, open_period):
+    await _add_mortgage_account(session_factory)
+    await _statement_doc(
+        session_factory, open_period, balance="250000.00", document_type="mortgage_statement",
+    )  # its source account is checking
+    state = await _state(session_factory, open_period.period_id)
+    suggestions = _suggestions(state)
+    assert suggestions[parse_service.MORTGAGE_LOAN_ACCOUNT] == (Decimal("250000.00"), "statement")
+    assert 100101 not in suggestions
+
+
+async def test_a_statement_suggestion_wins_over_a_carried_forward_one(session_factory, open_period):
+    async with session_factory() as session:
+        december = await period_service.create_period(session, 2025, 12)
+        await session.commit()
+    async with session_factory() as session:
+        await period_service.upsert_balances(session, december.period_id, [
+            close.StatedBalanceItem(account_code=100101, stated_balance="100.00"),
+        ])
+        await session.commit()
+    await _statement_doc(session_factory, open_period, balance="321.00")
+    state = await _state(session_factory, open_period.period_id)
+    assert _suggestions(state)[100101] == (Decimal("321.00"), "statement")
+    assert [s.account_code for s in state.suggested_balances].count(100101) == 1
+
+
+async def test_an_account_with_a_stated_balance_gets_no_statement_suggestion(
+    client, session_factory, open_period
+):
+    await _statement_doc(session_factory, open_period, balance="321.00")
+    await _balances(client, open_period, {100101: "5.00"})
+    state = await _state(session_factory, open_period.period_id)
+    assert 100101 not in _suggestions(state)
+
+
+@pytest.mark.parametrize("status", ["pending", "in_progress", "failed"])
+async def test_a_statement_that_has_not_parsed_is_not_suggested(session_factory, open_period, status):
+    await _statement_doc(session_factory, open_period, balance="321.00", parse_status=status)
+    state = await _state(session_factory, open_period.period_id)
+    assert 100101 not in _suggestions(state)
+
+
 async def test_reconcile_refuses_until_every_balance_is_stated(client, session_factory, open_period):
     await _balances(client, open_period, {100101: "0"})
     response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
@@ -983,3 +1066,66 @@ async def test_reparse_refuses_a_document_with_posted_rows(
         assert "unpost it first" in response.json()["detail"]
     async with session_factory() as session:
         assert len((await session.scalars(select(RawTransaction))).all()) == 1
+
+
+# ── reconcile's analysis ─────────────────────────────────────────────────────
+
+ANALYSIS = ReconciliationAnalysis(
+    accounts=[AccountAnalysis(
+        account_code=100101, likely_causes=["Unposted row"], suggested_actions=["Post it"], severity="low",
+    )],
+    overall_summary="One unposted row explains it.",
+)
+
+
+async def _state_balances(factory, period, values: dict[int, str]) -> None:
+    async with factory() as session:
+        await period_service.upsert_balances(session, period.period_id, [
+            close.StatedBalanceItem(account_code=c, stated_balance=v) for c, v in values.items()
+        ])
+        await session.commit()
+
+
+async def test_reconcile_returns_the_analysis_when_a_gap_remains(session_factory, open_period, monkeypatch):
+    agent = AsyncMock(return_value=ANALYSIS)
+    stub_agent(monkeypatch, reconciliation_agent, agent)
+    await _state_balances(session_factory, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
+    async with session_factory() as session:
+        result = await close.reconcile(session, await session.get(Period, open_period.period_id))
+    assert result == ANALYSIS
+    agent.assert_awaited_once()
+
+
+async def test_reconcile_route_carries_the_analysis(client, session_factory, open_period, monkeypatch):
+    stub_agent(monkeypatch, reconciliation_agent, AsyncMock(return_value=ANALYSIS))
+    await _balances(client, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    assert response.status_code == 200
+    assert response.json()["analysis"]["overall_summary"] == "One unposted row explains it."
+    assert response.json()["analysis"]["accounts"][0]["account_code"] == 100101
+
+
+async def test_reconcile_with_no_gap_skips_the_agent(client, session_factory, open_period, monkeypatch):
+    agent = AsyncMock(return_value=ANALYSIS)
+    stub_agent(monkeypatch, reconciliation_agent, agent)
+    await _state_balances(session_factory, open_period, {100101: "0", 200101: "0", 110101: "0"})
+    async with session_factory() as session:
+        assert await close.reconcile(session, await session.get(Period, open_period.period_id)) is None
+    agent.assert_not_awaited()
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    assert response.status_code == 200
+    assert response.json()["analysis"] is None
+    agent.assert_not_awaited()
+
+
+async def test_reconcile_keeps_its_rows_when_the_agent_fails(session_factory, open_period, monkeypatch):
+    stub_agent(monkeypatch, reconciliation_agent, AsyncMock(side_effect=RuntimeError("model down")))
+    await _state_balances(session_factory, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
+    async with session_factory() as session:
+        result = await close.reconcile(session, await session.get(Period, open_period.period_id))
+    assert result is None
+    async with session_factory() as session:
+        rows = (await session.scalars(select(Reconciliation))).all()
+    assert {r.account_code: r.status for r in rows}[100101] != "reconciled"
+    assert len(rows) >= 3

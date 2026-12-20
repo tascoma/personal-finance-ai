@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchPeriodDetail } from '../api/periods'
 import { fetchCloseState, ingestStream, closePost, closeSaveBalances, closeReconcile, closeFinish } from '../api/close'
 import { fetchJournalPage, classifyTransactions, createManualJournalEntry } from '../api/journal'
-import type { OrchestrationEvent, ManualJournalEntryCreate, CloseStepKey, CloseState } from '../types'
+import type { OrchestrationEvent, ManualJournalEntryCreate, CloseStepKey, CloseState, ReconciliationAnalysis } from '../types'
 import { approveAllStaged, approveTransaction, updateTransactionAccount, rejectTransaction } from '../api/transactions'
 import { fetchReconcilePage } from '../api/reconciliation'
 import Layout from '../components/Layout'
@@ -79,6 +79,7 @@ export default function CloseWizardPage() {
   const [openStep, setStep] = useState<number | null>(null)
   const [balanceValues, setBalanceValues] = useState<Record<number, string>>({})
   const [reconError, setReconError] = useState<string | null>(null)
+  const [reconAnalysis, setReconAnalysis] = useState<ReconciliationAnalysis | null>(null)
   const [showEntryForm, setShowEntryForm] = useState(false)
   const [entryDate, setEntryDate] = useState('')
   const [entryDesc, setEntryDesc] = useState('')
@@ -249,7 +250,7 @@ export default function CloseWizardPage() {
   })
   const runRecon = useMutation({
     mutationFn: () => closeReconcile(periodId!),
-    onSuccess: (d) => { setReconError(null); setCloseData(d); qc.invalidateQueries({ queryKey: ['reconcile', periodId] }) },
+    onSuccess: (d) => { setReconError(null); setReconAnalysis(d.analysis ?? null); setCloseData(d); qc.invalidateQueries({ queryKey: ['reconcile', periodId] }) },
     onError: (e: Error) => setReconError(e.message),
   })
   const closePeriod = useMutation({
@@ -767,7 +768,9 @@ export default function CloseWizardPage() {
                         </div>
                         <div className="row gap-2" style={{ alignItems: 'center' }}>
                         {periodData.stated_balances[a.account_code] == null && balanceValues[a.account_code] == null && suggestionFor(a.account_code) && (
-                          <span className="muted" style={{ fontSize: 11 }}>carried forward</span>
+                          <span className="muted" style={{ fontSize: 11 }}>
+                            {suggestionFor(a.account_code)?.source === 'statement' ? 'from statement' : 'carried forward'}
+                          </span>
                         )}
                         <input
                           className="inp mono"
@@ -814,6 +817,23 @@ export default function CloseWizardPage() {
                   <BlockedReason reason={blockedReason(4)} pad />
                   {reconError && (
                     <p style={{ padding: '12px 16px', color: 'var(--red)', fontSize: 13 }}>{reconError}</p>
+                  )}
+                  {reconAnalysis && (
+                    <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line)' }}>
+                      <div className="fw-600" style={{ fontSize: 13, marginBottom: 6 }}>Why the gaps</div>
+                      <p className="muted-2" style={{ fontSize: 13, lineHeight: 1.55 }}>{reconAnalysis.overall_summary}</p>
+                      {reconAnalysis.accounts.map((a) => (
+                        <div key={a.account_code} className="analysis-row">
+                          <div className="fw-600 mono" style={{ fontSize: 12 }}>{a.account_code}</div>
+                          {a.likely_causes.length > 0 && (
+                            <div className="cause"><span className="muted fw-600">Causes: </span>{a.likely_causes.join('; ')}</div>
+                          )}
+                          {a.suggested_actions.length > 0 && (
+                            <div className="fix"><span className="muted fw-600">Actions: </span>{a.suggested_actions.join('; ')}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   )}
                   {reconData?.ran ? reconData.details.map((r) => (
                     <div key={r.recon_id} style={{ padding: '12px 16px', borderBottom: '1px solid var(--line)', display: 'grid', gridTemplateColumns: '1.6fr 1fr 1fr 120px 100px', gap: 16, alignItems: 'center' }}>

@@ -32,6 +32,10 @@ INSTRUCTIONS = (
     "  • home_insurance — only when a homeowners insurance premium is actually "
     "disbursed/paid from escrow; otherwise 0\n"
     "\n"
+    "  • principal_balance — the outstanding principal the statement shows after the "
+    "payment received (labelled 'Outstanding Principal', 'Principal Balance' or "
+    "similar); null if the statement doesn't show one\n"
+    "\n"
     "On a regular monthly payment statement, escrow will be non-zero and "
     "property_tax and home_insurance will typically be 0. "
     "Never infer, compute, or total amounts — only return values explicitly shown."
@@ -45,6 +49,9 @@ class ExtractedMortgage(BaseModel):
     escrow: Decimal = Field(description="The total escrow amount, which may include both property tax and home insurance. ")
     property_tax: Decimal = Field(description="When property tax is payed out of the escrow account")
     home_insurance: Decimal = Field(description="When home insurance is payed out of the escrow account")
+    principal_balance: Decimal | None = Field(
+        default=None, description="The outstanding principal after the payment, if the statement shows it"
+    )
 
 
 mortgage_agent = Agent(name="mortgage_extractor", output_type=ExtractedMortgage, instructions=INSTRUCTIONS)

@@ -1,6 +1,17 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is written on `feat/ingest-efficiency`, stacked on #69; 5a, the history match, on `feat/history-match`, stacked on 4b; 5b, the classifier's history tool and skill, on `feat/classifier-history`, stacked on 5a. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20). Steps 4a–5c are written as a chain of open PRs, each based on the one before, none merged yet (merges on hold, 2026-12-20):
+
+| Step | PR | Branch | Base |
+|---|---|---|---|
+| docs for steps 2–3 | #68 | `docs/after-step-3` | `main` (its commit is also in #69) |
+| 4a. The workflow | #69 | `feat/close-workflow` | `main` |
+| 4b. Ingest efficiency | #70 | `feat/ingest-efficiency` | #69 |
+| 5a. History match | #71 | `feat/history-match` | #70 |
+| 5b. Classifier history tool and skill | #72 | `feat/classifier-history` | #71 |
+| 5c. Statement balances, automatic analysis | #73 | `feat/statement-balances` | #72 (migration `bac4841f9b88`) |
+
+Merge order: #68 and #69, check 4a on staging and record the Logfire ingest baseline; then for each PR above, retarget the next one to `main` *before* merging it with `--delete-branch` (or GitHub closes the child), merge, and check it on staging as its step's "Still to do" says. Step 6 starts from `feat/statement-balances` or from `main` once the chain is in. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -229,7 +240,14 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **5a's match reads the same history** (`History.single_account`), so a classify run makes one history query, not two.
      - **The skill asks for every lookup in one response**, so history costs one extra model round trip per batch, plus one to load the skill.
      - **Still to do:** on staging, count classifier suggestions changed by hand in a month, before and after.
-   - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis.
+   - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis. Written on `feat/statement-balances`, stacked on 5b, with these choices:
+     - **The mapper reads a running balance** (`BALANCE_ALIASES`) into `MappedTxn.balance`, alias-resolved layouts only; the schema mapper isn't asked for one. `statement_mapper.closing_balance` takes the latest row dated on or before period end; on a tie it takes the last row of that date in date order, reading the file's direction from its first and last dates.
+     - **Only `bank_statement` exports keep a balance.** A card export's balance column may not follow the ledger's sign, so it's left out.
+     - **A mortgage statement's balance is the loan's** (`parse.MORTGAGE_LOAN_ACCOUNT`, 210102), not the checking account that paid it. Liabilities are stated positive, as printed.
+     - **A statement's balance beats carrying forward**, and is suggested for any reconciled account, investments included. When two statements cover one account, the one parsed last wins.
+     - **`account_documents`** returns each document's type, parse status, row count, net amount and printed balance; a mortgage statement counts for the loan too. File names are scrubbed.
+     - **The analysis isn't stored.** `POST /close/reconcile` returns it on `CloseState.analysis` when gaps remain; a failed analysis leaves the reconciliation saved and returns none. The wizard shows it in the Reconcile step; `/reconcile/analyze` runs it again.
+     - **Still to do:** on a staging month, count the balances that arrive filled in (target about 6 of 17–19) and check the bank balances match what you'd type.
 
    Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
 6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic.
@@ -252,10 +270,10 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 1. Dead code (#63, staging and prod 2026-12-20)
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
-- [ ] 4a. The workflow (#69, open)
-- [ ] 4b. Ingest efficiency (`feat/ingest-efficiency`, stacked on #69; Logfire baseline and comparison to do)
-- [ ] 5a. History match in code (`feat/history-match`, stacked on 4b; staging check to do)
-- [ ] 5b. Classifier with history tools and skill (`feat/classifier-history`, stacked on 5a; staging check to do)
-- [ ] 5c. Statement balances, `account_documents`, automatic analysis
+- [ ] 4a. The workflow (#69, open; with #68)
+- [ ] 4b. Ingest efficiency (#70, stacked on #69; Logfire baseline and comparison to do)
+- [ ] 5a. History match in code (#71, stacked on #70; staging check to do)
+- [ ] 5b. Classifier with history tools and skill (#72, stacked on #71; staging check to do)
+- [ ] 5c. Statement balances, `account_documents`, automatic analysis (#73, stacked on #72; staging check to do)
 - [ ] 6. One close interface
 - [ ] 7. Docs, staging, prod

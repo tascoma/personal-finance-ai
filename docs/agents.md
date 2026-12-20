@@ -76,7 +76,12 @@ once per run, scrubbed, and `past_classifications` searches it in memory.
 
 ## Tools
 
-`app/tools/ledger.py`:
+Two toolsets today:
+
+| Toolset | Agent | Tools | Reads |
+|---|---|---|---|
+| `ledger_toolset` (`app/tools/ledger.py`) | reconciliation | `ledger_lines`, `unposted_transactions`, `account_documents` | the database, through `PeriodDeps` (`sequential=True`); scrubbed in `services/account_activity.py` |
+| `history_toolset` (`app/tools/history.py`) | classifier | `past_classifications` | memory, through `ClassifierDeps`; loaded and scrubbed once per run in `services/history.py` |
 
 - Use plain functions with a docstring that has an `Args:` section. The docstring and argument names are
   all the model sees.
@@ -93,7 +98,8 @@ once per run, scrubbed, and `past_classifications` searches it in memory.
 
 ## Skills
 
-`app/skills/` and `Skills(...)` in `app/agents/reconciliation.py`:
+Two skills: `reconcile-gap` (reconciliation agent) and `classify-transaction` (classifier). Each lives in
+`app/skills/<name>/SKILL.md` and is registered with `Skills(...)` in its agent module:
 
 ```python
 Skills(
@@ -114,7 +120,9 @@ Skills(
 Most agents here are extractors: the service puts everything into the prompt and the agent returns a
 structured output. That's the right shape when the input is small and fixed, such as one document's text.
 Give an agent tools when what it needs depends on what it finds, as with reconciliation, where the
-entries to read depend on which accounts have gaps.
+entries to read depend on which accounts have gaps, and the classifier, where the history to look up
+depends on the merchant it reads in each description. Rows code can decide stay in code: the classifier
+only sees rows the history match (`History.single_account`) couldn't settle.
 
 ## Observability
 

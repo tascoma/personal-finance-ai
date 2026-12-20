@@ -138,7 +138,9 @@ transactions → journal entries/lines → stated balances → reconciliation); 
 ## Agent pipeline (`app/agents/`)
 
 Each agent module declares only a plain `Agent(name=..., output_type=...,
-instructions=...)` named `<name>_agent` (conventions in `docs/agents.md`).
+instructions=...)` named `<name>_agent`, plus deps, toolsets and skills for
+the two agents that use them, classifier and reconciliation (conventions in
+`docs/agents.md`).
 Services build the prompt and call `agent.run(prompt,
 model=get_model(AGENT_MODEL))` themselves; routes only call services. Toolsets
 live in `app/tools/` and skills in `app/skills/`. Agents are built without a
@@ -174,9 +176,16 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    transfers between your own accounts, refunds, then categories.
 4. **`reconciliation`** agent — assists reconciling computed vs. stated
    balances during period close. Its tools: `app/tools/ledger.py`
-   reads each gap account's journal lines and unposted statement rows (scrubbed,
-   read-only, scoped to the period by deps), and the `reconcile-gap` skill in
-   `app/skills/` lists the causes to check.
+   reads each gap account's journal lines, unposted statement rows and the
+   documents uploaded for it (scrubbed, read-only, scoped to the period by
+   deps), and the `reconcile-gap` skill in `app/skills/` lists the causes to
+   check, a missing or unparsed statement first. `close.reconcile` runs it
+   whenever gaps remain and returns the analysis with the new state.
+
+Statements also fill in balances: a bank export's running balance on its last
+row in the period, and a mortgage statement's outstanding principal, are saved
+as `documents.statement_balance`, and the Balances step suggests them (ahead
+of last month's balance carried forward).
 
 Untrusted text (statement/paystub content, transaction descriptions) flows
 into these prompts, but outputs stay structured Pydantic, and any value that
