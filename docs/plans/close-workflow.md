@@ -229,7 +229,7 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 
 - [x] 0a. Detection rules, coverage check clean on real documents (#61, prod 2026-12-20)
 - [x] 0b. Private terms table and learning, on staging and prod (#62, #64; prod 2026-12-20)
-- [ ] 1. Dead code
+- [ ] 1. Dead code (#63, on staging 2026-12-20; prod deploy pending)
 - [ ] 2. Two statuses
 - [ ] 3. Services flush, callers commit
 - [ ] 4. The workflow

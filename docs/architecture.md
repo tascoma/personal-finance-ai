@@ -110,13 +110,14 @@ ever opened up, or it's an IDOR waiting to happen.
   statement, used as the reconciliation target.
 - **`reconciliation`** — computed vs. stated balance comparison per
   account/period, drives the close workflow.
-- **`review_queue`** — ambiguous/flagged raw transactions awaiting manual
-  resolution before posting.
-- **`users`**, **`device_tokens`** — auth + APNs push registration.
+- **`terms`** — private names and account numbers removed from every prompt
+  (see "Scrubbing" below). Numbers are stored as digits; card numbers are
+  refused.
+- **`device_tokens`** — APNs push registration. Users live in Supabase Auth,
+  not in this schema.
 
-Deleting a period cascades through all of the above (documents → raw
-transactions → journal entries/lines → stated balances → reconciliation →
-review queue); see `services/period.delete_period` and its regression test in
+Deleting a period cascades through the period's rows (documents → raw
+transactions → journal entries/lines → stated balances → reconciliation); see `services/period.delete_period` and its regression test in
 `backend/tests/test_periods.py`.
 
 ### Posting rules
@@ -169,6 +170,28 @@ Untrusted text (statement/paystub content, transaction descriptions) flows
 into these prompts, but outputs stay structured Pydantic, and any value that
 gets acted on (e.g. an account code) is validated against the DB before use —
 see `services/classify.py`.
+
+### Scrubbing
+
+Every piece of text bound for a model goes through `scrub.for_llm(text, kind)`
+(`app/services/scrub.py`): document text, router peeks, table samples,
+descriptions and filenames. There is no switch to turn it off. The database
+keeps the original text; only the prompt is scrubbed.
+
+- **Detection first.** Deterministic rules, no model: card numbers (Luhn),
+  SSNs, labelled and long account numbers, emails, phones, addresses, names
+  after P2P rails or person labels (`Borrower:`…), the name on the line above
+  a mailing address, and broken mail-merge fields. Account names are passed
+  as `keep_terms` so the router can still match institutions; the last 4 of a
+  number is kept for the same reason.
+- **Private terms second.** The `terms` table, edited on the Accounts page,
+  is passed in as `redact_terms`. Values the rules were sure of (a labelled
+  name, the name above an address, a short labelled account number) are
+  saved there as `detected` during parsing, so they're caught everywhere
+  afterwards. `scrub.py` itself has no database access.
+- **Checking coverage.** `scripts/check_scrub.py PATH…` runs real documents
+  through `for_llm` and lists what survived that could be personal. It prints
+  to the terminal only.
 
 ## Frontend (`frontend/`)
 
