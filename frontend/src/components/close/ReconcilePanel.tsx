@@ -101,7 +101,7 @@ export default function ReconcilePanel({ periodId, accounts, periodEnd, analysis
                 <div className="spread mb-3">
                   <div>
                     <div className="fw-600" style={{ fontSize: 13.5 }}>{d.account_code} · {d.account_name}</div>
-                    {d.is_investment && <div className="muted" style={{ fontSize: 11 }}>gaps post as unrealized gain or loss</div>}
+                    {d.is_investment && <div className="muted" style={{ fontSize: 11 }}>gaps are proposed as unrealized gain or loss</div>}
                   </div>
                   <div className="row gap-4">
                     <div className="mono fw-600" style={{ fontSize: 16 }}>{fmtGap(d.gap)}</div>
