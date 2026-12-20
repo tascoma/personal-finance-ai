@@ -70,6 +70,13 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Render prod: `VITE_SUPABASE_*` on the frontend, health check `/api/health`; both backends: drop `--workers 1`
 - [x] Release staging, then prod with a new iOS build (2026-12-19)
 
-**Not planned yet**
-- [x] Frontend toolchain: Vite 8, Vitest 5, oxlint in place of ESLint
-- [ ] Decide whether `PII_IDENTITY_TERMS` and APNs stay
+**Frontend upkeep**
+- [x] Toolchain: Vite 8, Vitest 5, oxlint in place of ESLint
+- [x] Clear oxlint's React warnings
+- [x] react-router 6 → 7 (fixes a high-severity advisory)
+
+## Backlog
+
+Not scheduled.
+
+- Decide whether `PII_IDENTITY_TERMS` and APNs stay. `PII_IDENTITY_TERMS` is set on staging and local but not on prod.

@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react'
-import { Navigate, Routes, Route } from 'react-router-dom'
+import { Navigate, Routes, Route } from 'react-router'
 import { useAuth } from './contexts/useAuth'
 import ErrorBoundary from './components/ErrorBoundary'
 import DashboardPage from './pages/DashboardPage'
