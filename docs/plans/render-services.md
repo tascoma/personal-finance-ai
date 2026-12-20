@@ -1,6 +1,6 @@
 # Render services
 
-**Status:** in progress. The services run and are adopted by a Blueprint; prod's remaining settings change at the Supabase Auth release, and iOS builds are left.
+**Status:** done. The services run from the Blueprint, and prod switched to its final settings at the Supabase Auth release (2026-12-19).
 
 ## Goal
 
@@ -22,7 +22,7 @@ The URLs are new, so the iOS app needs new builds. PR #45 moved the code (no Doc
 ## Decisions
 
 - **Created by hand, then adopted by a Blueprint** (2026-12-19, `exs-dcjj3btbedkc73fqo0c0`, auto-sync off, as in webapp). `render.yaml` is now what Render runs: change settings there, merge, then plan and approve the sync in Render. Don't change them in the dashboard.
-- **Prod's settings in `render.yaml` match what prod runs today** until the Supabase Auth release. A changed build or start command, health check or variable redeploys `main`, which would release auth early. The file's comments list what switches at the release.
+- **Prod's settings in `render.yaml` were held at prod's live values** until the Supabase Auth release, because a changed command, health check or variable redeploys `main`. They switched in PR #53.
 - **No `SECRET_KEY`, `APP_ENV`, `PII_IDENTITY_TERMS` or APNs variables.** They're removed by the auth and environments plans.
 
 ## Steps
@@ -30,14 +30,14 @@ The URLs are new, so the iOS app needs new builds. PR #45 moved the code (no Doc
 1. [x] Create the four services; set `DATABASE_URL`, `PYDANTIC_AI_GATEWAY_API_KEY`, `LOGFIRE_TOKEN`, `LOGFIRE_ENVIRONMENT`, `SUPABASE_URL` and the `STORAGE_*` variables on both backends.
 2. [x] Merge PR #45; both backends deploy `main` and `/health` returns 200.
 3. [x] **Frontends:** rewrite `/api/*` to `https://personal-finance-ai-backend-<env>.onrender.com/api/*`, then `/*` to `/index.html`. Set the security headers from `render.yaml`.
-4. [ ] **Backends:** health check path `/health`; pre-deploy command `uv run --no-dev alembic upgrade head`; start command `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`; build command `uv sync --frozen --no-dev`.
+4. [x] **Backends:** health check path `/health`; pre-deploy command `uv run --no-dev alembic upgrade head`; start command `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`; build command `uv sync --frozen --no-dev`.
    - [x] Prod (2026-12-19): pre-deploy, start command and `/health` set. Build command is still `uv sync --frozen`.
    - [x] Staging (2026-12-19): build command `uv sync --frozen --no-dev && uv run --no-dev alembic upgrade head` (the free plan has no pre-deploy command).
    - [x] Staging: start command `--no-dev` and health check `/api/health` (2026-12-19, Blueprint).
-   - [ ] Prod, at the Supabase Auth release: build command `--no-dev`, start command without `--workers 1`, health check `/api/health`. The health check changes in the same sync as the new code: it serves only `/api/health`.
+   - [x] Prod, at the Supabase Auth release (PR #53, 2026-12-19): build command `--no-dev`, start command without `--workers 1`, health check `/api/health`. The health check changes in the same sync as the new code: it serves only `/api/health`.
 5. [x] **Deploy triggers:** prod backend and frontend off; staging backend and frontend after CI checks pass (2026-12-19, Blueprint).
-6. [ ] **Prod frontend** build command `npm ci && npm run build` (it's `npm install`), at the Supabase Auth release.
-7. [ ] **iOS:** install new Staging and Release builds.
+6. [x] **Prod frontend** build command `npm ci && npm run build` (it's `npm install`), at the Supabase Auth release.
+7. [x] **iOS:** install new Staging and Release builds. The Release build is on the iPhone; the Staging build ran on the simulator (2026-12-19).
 
 ## Done when
 
