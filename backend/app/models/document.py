@@ -31,9 +31,6 @@ class Document(Base):
     # Key in the storage bucket. NULL for manual documents, and for old uploads whose
     # file was lost (they can't be parsed again).
     storage_key: Mapped[str | None] = mapped_column(String, nullable=True)
-    # Where the file sat on the server's disk before storage. Only the backfill reads
-    # it; dropped once prod is backfilled.
-    file_path: Mapped[str | None] = mapped_column(String, nullable=True)
     source_account_code: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("accounts.account_code"), nullable=True
     )

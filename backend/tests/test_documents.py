@@ -40,7 +40,6 @@ async def test_upload_pdf_success(client: AsyncClient, session_factory, open_per
     assert doc is not None
     assert doc.storage_key == body["storage_key"]
     assert store.files[doc.storage_key] == b"%PDF-1.4 dummy"
-    assert doc.file_path is None
 
 
 async def test_upload_without_document_type_defaults_to_unknown(
