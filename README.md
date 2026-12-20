@@ -320,10 +320,9 @@ personal-finance-ai/
 │   │   ├── schemas/             # Pydantic request/response schemas (auth, …)
 │   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation) + shared _base.py factory
 │   │   └── services/            # Business logic layer (auth, …)
-│   ├── scripts/                 # seed_accounts, check_storage, backfill_storage and other one-offs
+│   ├── scripts/                 # seed_accounts, check_storage and other one-offs
 │   ├── tests/                   # pytest suite (Postgres finance_test)
 │   ├── logs/                    # Runtime logs (gitignored)
-│   ├── uploads/                 # Old on-disk uploads, kept until the storage backfill (gitignored)
 │   ├── .env                     # Local secrets (gitignored)
 │   ├── .env.example             # Documents required env vars
 │   ├── pyproject.toml

@@ -17,8 +17,7 @@ backend/logs/*
 !backend/logs/.gitkeep
 
 # Uploads
-backend/uploads/*
-!backend/uploads/.gitkeep
+backend/uploads/
 
 # Database files
 *.db
