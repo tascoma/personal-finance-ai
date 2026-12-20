@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** backlog (2026-12-20). Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Step 0 (scrubbing) in #61 and #62, 2026-12-20. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -78,7 +78,7 @@ Two lines of defence before any text reaches a model:
 - **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both and pass them in. `pii_identity_terms`, `pii_identity_term_list` and `PII_IDENTITY_TERMS` (settings, `render.yaml`, `.env.example`) go.
 - **Editing:** a "Private terms" list on the Accounts page, showing which terms you added and which were detected, with delete; `GET`, `POST` and `DELETE /pii-terms`.
 - **No empty-list warning.** With detection first, an empty list isn't a hole.
-- **Values:** the current env var is copied into the table on staging and local with a one-off script; prod starts with what detection learns plus anything you add. The prod→staging refresh carries them after that.
+- **Values:** no copy script: the env var can't be read back from Render and isn't set locally. Every environment starts with what detection learns plus anything you add on the Accounts page. The prod→staging refresh carries them after that. (Built as the `terms` table, not `pii_terms`: it covers PII and PCI.)
 
 ### Period status: `open` and `closed` only
 - `pending_review` and `pending_close` are removed. A migration maps them to `open` and tightens the check constraint. On prod it moves no rows.
