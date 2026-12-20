@@ -13,15 +13,6 @@ export function analyzeReconciliation(periodId: string): Promise<ReconcilePageRe
   return post<ReconcilePageResponse>(`/periods/${periodId}/reconcile/analyze`)
 }
 
-export function postUnrealizedGl(
-  periodId: string,
-  accountCode: number,
-): Promise<ReconcilePageResponse> {
-  return post<ReconcilePageResponse>(`/periods/${periodId}/reconcile/post-unrealized`, {
-    account_code: accountCode,
-  })
-}
-
 export function postClosingEntries(periodId: string): Promise<ReconcilePageResponse> {
   return post<ReconcilePageResponse>(`/periods/${periodId}/reconcile/post-closing`)
 }

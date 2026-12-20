@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useParams } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchReconcilePage, runReconciliation, analyzeReconciliation, postUnrealizedGl, postClosingEntries, postEquityRollup } from '../api/reconciliation'
-import { closePeriod } from '../api/periods'
+import { fetchReconcilePage, analyzeReconciliation, postClosingEntries, postEquityRollup } from '../api/reconciliation'
+import { closeReconcile, closeFinish } from '../api/close'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
@@ -61,12 +61,11 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
     enabled: !!periodId,
   })
 
-  const run = useMutation({ mutationFn: () => runReconciliation(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
+  const run = useMutation({ mutationFn: () => closeReconcile(periodId!), onSuccess: () => { setError(null); invalidate() }, onError: (e: Error) => setError(e.message) })
   const analyze = useMutation({ mutationFn: () => analyzeReconciliation(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
-  const postUnrealized = useMutation({ mutationFn: (code: number) => postUnrealizedGl(periodId!, code), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
   const postClosing = useMutation({ mutationFn: () => postClosingEntries(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
   const postEquity = useMutation({ mutationFn: () => postEquityRollup(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
-  const close = useMutation({ mutationFn: () => closePeriod(periodId!), onSuccess: () => invalidate(), onError: (e: Error) => setError(e.message) })
+  const close = useMutation({ mutationFn: () => closeFinish(periodId!), onSuccess: () => invalidate(), onError: (e: Error) => setError(e.message) })
 
   if (isLoading || !data) {
     if (embedded) return <p className="muted">Loading…</p>
@@ -175,9 +174,6 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
                       {d.status === 'reconciled'
                         ? <StatusBadge status="reconciled" />
                         : <div className="row gap-2">
-                            {d.is_investment && canEdit && (
-                              <button className="btn btn-secondary btn-sm" disabled={postUnrealized.isPending} onClick={() => postUnrealized.mutate(d.account_code)}>Post G/L</button>
-                            )}
                             <button className="btn btn-secondary btn-sm">Post adjustment</button>
                           </div>
                       }
@@ -201,7 +197,7 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
           {has_gaps && (
             <Banner variant="amber" style={{ marginBottom: 12 }}>
               <strong>{details.filter(d => d.status !== 'reconciled').length} account(s) have unresolved gaps.</strong>{' '}
-              Post Unrealized G/L for investment accounts, or add adjusting journal entries for others, then re-run.
+              Investment gaps are cleared automatically as unrealized gains or losses; add adjusting journal entries for the others, then re-run.
             </Banner>
           )}
         </>

@@ -33,7 +33,6 @@ from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
 from app.models.term import Term
 from app.services import account_activity
-from app.services import apns as apns_service
 from app.services import journal as journal_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
@@ -427,28 +426,6 @@ async def test_analyze_returns_null_analysis_when_no_non_investment_gaps(client,
     response = await client.post(f"/api/periods/{period.period_id}/reconcile/analyze")
     assert response.status_code == 200
     assert response.json()["analysis"] is None
-
-
-async def test_clean_reconcile_sends_ready_to_close_push(client, session_factory, monkeypatch):
-    sent: list[dict] = []
-
-    async def fake_notify(user_id, **kwargs):
-        sent.append(kwargs)
-
-    monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
-
-    period = await _make_period(session_factory, 2026, 4)
-    await _set_stated_balance(session_factory, period.period_id, 100101, _ZERO)
-    response = await client.post(f"/api/periods/{period.period_id}/reconcile")
-    assert response.status_code == 200
-    assert [p["extra"]["kind"] for p in sent] == ["period_ready_to_close"]
-
-    # A gap means not ready: no push.
-    sent.clear()
-    gap_period = await _make_period(session_factory, 2026, 5)
-    await _set_stated_balance(session_factory, gap_period.period_id, 100101, Decimal("5"))
-    await client.post(f"/api/periods/{gap_period.period_id}/reconcile")
-    assert sent == []
 
 
 # ── service tests — compute_temp_account_preview ─────────────────────────────

@@ -1,0 +1,780 @@
+"""The close workflow: takes a month from uploaded documents to closed.
+
+Everything specific to the close lives here; services hold only logic other code
+also uses. The workflow owns the order of steps, their guards and the commits.
+
+`get_state` works out from the data which step a month is on and what is in the
+way, so nothing about the close's progress is stored. Each step is one function:
+
+  ingest     route pending documents with the router agent, parse each, classify once
+  review     no function: the user edits through the transaction endpoints
+  post       post approved transactions to the journal
+  balances   save stated balances (`save_balances`)
+  reconcile  run reconciliation, clear investment gaps with unrealized G/L entries
+  close      closing entries, equity rollup and `closed`, in one transaction (`finish`)
+
+Ingest commits per document, so one bad file doesn't undo the others; every other
+step is one transaction that either finishes or changes nothing.
+"""
+
+import logging
+import uuid
+from collections.abc import AsyncGenerator, Sequence
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi import BackgroundTasks
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.models import AGENT_MODEL, AgentError, get_model
+from app.agents.router import AccountChoice, DocumentDigest, RoutingPlan, router_agent
+from app.models.account import Account
+from app.models.document import Document
+from app.models.journal import JournalEntry, JournalLine
+from app.models.period import Period
+from app.models.raw_transaction import RawTransaction
+from app.models.reconciliation import Reconciliation
+from app.models.stated_balance import StatedBalance
+from app.schemas.api_responses import StatedBalanceItem
+from app.schemas.close import CloseState, CloseStep, StepKey, SuggestedBalance
+from app.schemas.period import PeriodRead
+from app.services import apns as apns_service
+from app.services import classify as classify_service
+from app.services import document as document_service
+from app.services import journal as journal_service
+from app.services import parse as parse_service
+from app.services import period as period_service
+from app.services import reconciliation as recon_service
+from app.services import scrub
+from app.services import stated_balance as stated_balance_service
+from app.services import term as term_service
+from app.services import transaction as transaction_service
+from app.services.document import mark_parse_failed, read_file
+from app.services.file_readers import (
+    ParseError,
+    extract_csv_rows,
+    extract_pdf_text,
+    extract_xlsx_rows,
+)
+from app.services.scrub import PrivateTerm, redact_columns
+
+logger = logging.getLogger(__name__)
+
+
+class CloseError(Exception):
+    """A step refused: an earlier step isn't done, or the request doesn't fit the data."""
+
+
+# Only these types carry transactions for the classifier to categorize.
+CLASSIFIED_TYPES = frozenset({"bank_statement", "credit_card"})
+
+PDF_PEEK_CHARS = 2500
+TABULAR_PEEK_ROWS = 15
+
+
+async def _build_digest(
+    document: Document,
+    keep_terms: Sequence[str] = (),
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> DocumentDigest:
+    """Read a small content peek from storage for the router's routing decision.
+
+    The peek is the highest-PII payload in the pipeline — the top of a statement
+    is exactly where the account holder's name, mailing address, and full account
+    number sit — so it is redacted before it leaves. `keep_terms` protects the
+    institution and product names the router matches on.
+    """
+    name = document.file_name
+    extension = Path(name).suffix.lower()
+    peek = ""
+    read_failed = False
+    try:
+        data = await read_file(document) if extension in (".pdf", ".csv", ".xlsx") else b""
+        if extension == ".pdf":
+            text = extract_pdf_text(data, name)
+            peek = text[:PDF_PEEK_CHARS]
+        elif extension == ".csv":
+            rows = extract_csv_rows(data, name)
+            headers = list(rows[0].keys())
+            # Identifier columns are masked by header name before the peek is even
+            # rendered. The pattern rules that run later need 9+ digits to fire, so a
+            # 7- or 8-digit account number would otherwise reach the prompt in full.
+            cells, _ = redact_columns(
+                headers, [[r.get(h) for h in headers] for r in rows[:TABULAR_PEEK_ROWS]]
+            )
+            peek = "\n".join(
+                ", ".join(f"{h}={v}" for h, v in zip(headers, row, strict=False))
+                for row in cells
+            )
+        elif extension == ".xlsx":
+            rows_x = extract_xlsx_rows(data, name)
+            headers_x = [str(c) if c is not None else "" for c in rows_x[0]]
+            cells_x, _ = redact_columns(headers_x, rows_x[1:TABULAR_PEEK_ROWS])
+            peek = "\n".join(
+                [" | ".join(headers_x)] + [" | ".join(row) for row in cells_x]
+            )
+        else:
+            peek = f"(unsupported extension: {extension})"
+            read_failed = True
+    except ParseError as exc:
+        logger.warning(
+            "ParseError reading digest peek for document %s (%s): %s",
+            document.document_id,
+            document.file_name,
+            exc,
+        )
+        peek = f"(could not read file: {exc})"
+        read_failed = True
+    except Exception as exc:
+        logger.exception(
+            "Unexpected error reading digest peek for document %s (%s)",
+            document.document_id,
+            document.file_name,
+        )
+        peek = f"(error reading file: {exc})"
+        read_failed = True
+
+    if not read_failed and not peek.strip():
+        logger.warning(
+            "Digest peek for document %s (%s) is empty — router will only see the filename",
+            document.document_id,
+            document.file_name,
+        )
+    elif not read_failed:
+        logger.info(
+            "Built digest for document %s (%s): %d chars of content peek",
+            document.document_id,
+            document.file_name,
+            len(peek),
+        )
+
+    # Scrub after the peek is already sliced so the regex work stays bounded
+    # by PDF_PEEK_CHARS rather than running over the whole document.
+    # The read-failure path is scrubbed too: a ParseError message quotes the
+    # file name, and an upload called "Jane Doe Statement 1234567890.pdf"
+    # would otherwise reach the prompt twice over.
+    peek, report = scrub.for_llm(peek, "document", keep_terms=keep_terms, redact_terms=redact_terms)
+    # A filename like "Jane Doe Statement.pdf" leaks through the digest too,
+    # while "Credit Card - 6120_04-01-2026.csv" keeps its useful last-4.
+    file_name, _ = scrub.for_llm(
+        document.file_name, "description", keep_terms=keep_terms, redact_terms=redact_terms
+    )
+    logger.info(
+        "Scrubbed digest peek for document %s: %s",
+        document.document_id,
+        report.summary(),
+    )
+
+    return DocumentDigest(
+        document_id=document.document_id,
+        file_name=file_name,
+        file_extension=extension,
+        content_peek=peek,
+    )
+
+
+async def _load_account_choices(db: AsyncSession) -> tuple[list[AccountChoice], dict[int, Account]]:
+    result = await db.scalars(
+        select(Account).where(Account.is_active.is_(True)).order_by(Account.account_code)
+    )
+    accounts = result.all()
+    by_code = {a.account_code: a for a in accounts}
+    choices = [
+        AccountChoice(
+            account_code=a.account_code,
+            account_name=a.account_name,
+            account_type=a.account_type,
+            sub_category=a.sub_category,
+        )
+        for a in accounts
+    ]
+    return choices, by_code
+
+
+def _format_accounts(accounts: list[AccountChoice]) -> str:
+    if not accounts:
+        return "(no accounts configured)"
+    lines = []
+    for a in accounts:
+        sub = f" · {a.sub_category}" if a.sub_category else ""
+        lines.append(f"  - {a.account_code}: {a.account_name} ({a.account_type}{sub})")
+    return "\n".join(lines)
+
+
+def _routing_prompt(digests: list[DocumentDigest], accounts: list[AccountChoice]) -> str:
+    blocks = [
+        "Chart of accounts (use these account_code values for resolved_source_account_code):\n"
+        + _format_accounts(accounts)
+    ]
+    for d in digests:
+        blocks.append(
+            f"document_id: {d.document_id}\n"
+            f"file_name: {d.file_name}\n"
+            f"file_extension: {d.file_extension}\n"
+            f"content_peek:\n{d.content_peek}"
+        )
+    return "\n\n---\n\n".join(blocks)
+
+
+async def _record_parse_failure(db: AsyncSession, document_id: uuid.UUID) -> None:
+    """Mark the document failed and commit. Its savepoint already undid the parse's rows."""
+    try:
+        await mark_parse_failed(db, document_id)
+        await db.commit()
+    except Exception:
+        logger.exception("Could not mark document %s failed", document_id)
+        await db.rollback()
+
+
+async def _parse_one(
+    db: AsyncSession, document_id: uuid.UUID, file_name: str, document_type: str
+) -> dict:
+    """Parse one document and commit, or mark it failed. Returns the `parsed` event's fields.
+
+    A savepoint per document: a failure undoes only this document's rows, and the
+    other pending documents stay loaded in the session. A refused input's message
+    goes in `error`, for the user; an unexpected failure is only logged.
+    """
+    try:
+        async with db.begin_nested():
+            txn_count = await parse_service.parse_document(db, document_id)
+        await db.commit()
+        return {"status": "complete", "txn_count": txn_count}
+    except ParseError as exc:
+        logger.warning(
+            "ParseError parsing document %s (%s) as %s: %s", document_id, file_name, document_type, exc
+        )
+        await _record_parse_failure(db, document_id)
+        return {"status": "failed", "error": str(exc)}
+    except Exception:
+        logger.exception(
+            "Unexpected error parsing document %s (%s) as %s", document_id, file_name, document_type
+        )
+        await _record_parse_failure(db, document_id)
+        return {"status": "failed"}
+
+
+async def _classify(db: AsyncSession, period_id: uuid.UUID) -> int:
+    """Classify the period's unclassified statement rows and commit. A failure is logged, not raised."""
+    try:
+        updated = await classify_service.classify_period(db, period_id)
+        await db.commit()
+    except Exception:
+        logger.exception("Classifier failed for period %s — continuing", period_id)
+        await db.rollback()
+        return 0
+    logger.info("Classifier updated %d transactions for period %s", updated, period_id)
+    return updated
+
+
+async def ingest(
+    db: AsyncSession,
+    period: Period,
+    document_id: uuid.UUID | None = None,
+) -> AsyncGenerator[dict, None]:
+    """Parse the period's pending documents, yielding SSE-compatible progress dicts.
+
+    With `document_id`, parse that one document again instead (see `reparse`).
+
+    Events emitted (in order):
+      {"event": "planning"}
+      {"event": "planned", "doc_count": N}
+      {"event": "parsing",  "file_name": str, "index": int, "total": int}  — once per doc
+      {"event": "parsed",   "file_name": str, "index": int, "total": int,
+                             "status": "complete"|"failed"|"needs_review",
+                             "txn_count": int,   — only on complete
+                             "error": str}       — only on a refused input
+      {"event": "classifying"}   — only if classifier runs
+      {"event": "complete", "parsed": int, "failed": int, "needs_review": int,
+                             "classifier_ran": bool, "classifier_updated": int}
+      {"event": "error",    "message": str}   — emitted before re-raising on fatal errors
+    """
+    if document_id is not None:
+        async for event in _ingest_one(db, period, document_id):
+            yield event
+        return
+
+    period_id = period.period_id
+    docs_result = await db.scalars(
+        select(Document).where(
+            Document.period_id == period_id,
+            Document.parse_status == "pending",
+        )
+    )
+    pending: Sequence[Document] = docs_result.all()
+    if not pending:
+        yield {
+            "event": "complete",
+            "parsed": 0,
+            "failed": 0,
+            "needs_review": 0,
+            "classifier_ran": False,
+            "classifier_updated": 0,
+        }
+        return
+
+    docs_by_id: dict[uuid.UUID, Document] = {d.document_id: d for d in pending}
+    # Accounts load first: their names are the scrubber's keep_terms, so an
+    # institution or product name is never redacted out of a digest peek.
+    account_choices, accounts_by_code = await _load_account_choices(db)
+    keep_terms = [c.account_name for c in account_choices]
+    redact_terms = await term_service.load(db)
+    digests = [await _build_digest(d, keep_terms, redact_terms) for d in pending]
+
+    logger.info(
+        "Calling router for period %s with %d pending docs and %d active accounts",
+        period_id,
+        len(pending),
+        len(account_choices),
+    )
+    if not account_choices:
+        logger.warning(
+            "No active accounts found — router cannot resolve any source_account_code for period %s",
+            period_id,
+        )
+
+    yield {"event": "planning"}
+
+    try:
+        prompt = _routing_prompt(digests, account_choices)
+        plan: RoutingPlan = (await router_agent.run(prompt, model=get_model(AGENT_MODEL))).output
+    except Exception as exc:
+        logger.exception("Router agent failed for period %s", period_id)
+        yield {"event": "error", "message": "Orchestration agent failed"}
+        raise AgentError("router failed") from exc
+
+    logger.info(
+        "Router planned %d steps for period %s (from %d pending docs)",
+        len(plan.steps),
+        period_id,
+        len(pending),
+    )
+    for step in plan.steps:
+        logger.info(
+            "Plan for document %s: resolved_type=%s, resolved_source_account_code=%s, "
+            "type_reason=%r, source_account_reason=%r",
+            step.document_id,
+            step.resolved_type,
+            step.resolved_source_account_code,
+            step.type_reason,
+            step.source_account_reason,
+        )
+
+    yield {"event": "planned", "doc_count": len(plan.steps)}
+
+    any_classifier_requested = False
+    parsed = 0
+    failed = 0
+    needs_review = 0
+
+    planned_ids = {step.document_id for step in plan.steps}
+    missing = [d for d in pending if d.document_id not in planned_ids]
+    for d in missing:
+        logger.warning("Router skipped document %s — recording as failed", d.document_id)
+        yield {"event": "parsed", "file_name": d.file_name, "status": "failed"}
+        failed += 1
+
+    total_planned = len(plan.steps)
+    for i, step in enumerate(plan.steps):
+        doc = docs_by_id.get(step.document_id)
+        if doc is None:
+            logger.warning(
+                "Router returned unknown document_id %s — skipping", step.document_id
+            )
+            continue
+
+        doc_id = doc.document_id
+        file_name = doc.file_name
+
+        yield {
+            "event": "parsing",
+            "file_name": file_name,
+            "index": i + 1,
+            "total": total_planned,
+        }
+
+        if step.resolved_type != doc.document_type:
+            logger.info(
+                "Router reclassified document %s: %s → %s (reason: %s)",
+                doc.document_id,
+                doc.document_type,
+                step.resolved_type,
+                step.type_reason,
+            )
+            doc.document_type = step.resolved_type
+
+        resolved_code: int | None = step.resolved_source_account_code
+        if resolved_code is not None:
+            account = accounts_by_code.get(resolved_code)
+            if account is None:
+                logger.warning(
+                    "Router returned unknown account_code %s for document %s — treating as unresolved",
+                    resolved_code,
+                    doc.document_id,
+                )
+                resolved_code = None
+            else:
+                if doc.source_account_code != account.account_code:
+                    logger.info(
+                        "Router set source_account_code=%s on document %s (reason: %s)",
+                        account.account_code,
+                        doc.document_id,
+                        step.source_account_reason,
+                    )
+                    doc.source_account_code = account.account_code
+
+        await db.commit()
+
+        if resolved_code is None and step.resolved_type != "opening_balances":
+            needs_review += 1
+            logger.warning(
+                "Document %s (%s) needs review: orchestrator could not resolve a source account "
+                "(resolved_type=%s, source_account_reason=%r)",
+                doc.document_id,
+                doc.file_name,
+                step.resolved_type,
+                step.source_account_reason,
+            )
+            yield {
+                "event": "parsed",
+                "file_name": file_name,
+                "index": i + 1,
+                "total": total_planned,
+                "status": "needs_review",
+            }
+            continue
+
+        if step.resolved_type in CLASSIFIED_TYPES:
+            any_classifier_requested = True
+
+        result = await _parse_one(db, doc_id, file_name, step.resolved_type)
+        if result["status"] == "complete":
+            parsed += 1
+        else:
+            failed += 1
+        yield {
+            "event": "parsed",
+            "file_name": file_name,
+            "index": i + 1,
+            "total": total_planned,
+            **result,
+        }
+
+    classifier_updated = 0
+    if any_classifier_requested and parsed > 0:
+        yield {"event": "classifying"}
+        classifier_updated = await _classify(db, period_id)
+
+    yield {
+        "event": "complete",
+        "parsed": parsed,
+        "failed": failed,
+        "needs_review": needs_review,
+        "classifier_ran": any_classifier_requested and parsed > 0,
+        "classifier_updated": classifier_updated,
+    }
+
+
+# ── one document ─────────────────────────────────────────────────────────────
+
+
+async def reparse_target(db: AsyncSession, period: Period, document_id: uuid.UUID) -> Document:
+    """The document to parse again, or CloseError: a reparse must never double-count."""
+    doc = await document_service.get_in_period(db, period.period_id, document_id)
+    if doc is None:
+        raise CloseError("Document not found")
+    if doc.document_type == "manual":
+        raise CloseError("Manual entries aren't parsed")
+    posted = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(
+            RawTransaction.document_id == document_id, RawTransaction.status == "posted"
+        )
+    )
+    if posted:
+        raise CloseError(f"{doc.file_name} has posted transactions; unpost it first")
+    return doc
+
+
+async def _ingest_one(
+    db: AsyncSession, period: Period, document_id: uuid.UUID
+) -> AsyncGenerator[dict, None]:
+    """Parse one document again with its current type and source account, skipping the router."""
+    doc = await reparse_target(db, period, document_id)
+    # Read before parsing: a failed parse rolls back and expires the object.
+    file_name, document_type = doc.file_name, doc.document_type
+    yield {"event": "planned", "doc_count": 1}
+    yield {"event": "parsing", "file_name": file_name, "index": 1, "total": 1}
+    result = await _parse_one(db, document_id, file_name, document_type)
+    yield {"event": "parsed", "file_name": file_name, "index": 1, "total": 1, **result}
+
+    complete = result["status"] == "complete"
+    classifier_ran = complete and document_type in CLASSIFIED_TYPES
+    classifier_updated = 0
+    if classifier_ran:
+        yield {"event": "classifying"}
+        classifier_updated = await _classify(db, period.period_id)
+    yield {
+        "event": "complete",
+        "parsed": int(complete),
+        "failed": int(not complete),
+        "needs_review": 0,
+        "classifier_ran": classifier_ran,
+        "classifier_updated": classifier_updated,
+    }
+
+
+async def reparse(db: AsyncSession, period: Period, document_id: uuid.UUID) -> Document:
+    """`ingest(document_id=…)` without the stream. Returns the parsed document.
+
+    Raises CloseError when the document can't be reparsed, and ParseError when the
+    parse fails (the document is then marked failed and committed).
+    """
+    parsed: dict = {}
+    async for event in _ingest_one(db, period, document_id):
+        if event["event"] == "parsed":
+            parsed = event
+    if parsed["status"] != "complete":
+        raise ParseError(parsed.get("error", "Document parsing failed"))
+    doc = await db.get(Document, document_id)
+    assert doc is not None
+    await db.refresh(doc)
+    return doc
+
+
+# ── state ────────────────────────────────────────────────────────────────────
+
+STEP_NAMES: dict[StepKey, str] = {
+    "ingest": "Ingest",
+    "review": "Review",
+    "post": "Post",
+    "balances": "Balances",
+    "reconcile": "Reconcile",
+    "close": "Close",
+}
+
+
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _step(key: StepKey, blocked_reason: str | None, done: bool) -> CloseStep:
+    return CloseStep(key=key, done=done, blocked_reason=None if done else blocked_reason)
+
+
+async def _ingest_step(db: AsyncSession, period: Period) -> CloseStep:
+    statuses = list(
+        await db.scalars(select(Document.parse_status).where(Document.period_id == period.period_id))
+    )
+    to_parse = sum(1 for s in statuses if s in ("pending", "in_progress"))
+    failed = statuses.count("failed")
+    reason = (
+        f"{_count(failed, 'document')} failed to parse: fix the type or account and reparse, or delete"
+        if failed
+        else None
+    )
+    return _step("ingest", reason, done=not to_parse and not failed)
+
+
+async def _review_step(db: AsyncSession, period: Period) -> CloseStep:
+    staged = (await transaction_service.count_by_status(db, period.period_id)).staged
+    return _step("review", f"{_count(staged, 'transaction')} to review", done=staged == 0)
+
+
+async def _post_step(db: AsyncSession, period: Period) -> CloseStep:
+    postable, problems = await journal_service.posting_status(db, period.period_id)
+    reason = None
+    if problems:
+        shown = "; ".join(problems[:3]) + ("; …" if len(problems) > 3 else "")
+        reason = f"{_count(len(problems), 'entry', 'entries')} can't post: {shown}"
+    return _step("post", reason, done=not postable and not problems)
+
+
+async def _reconciled_accounts(db: AsyncSession) -> list:
+    """The accounts reconciliation checks: active, non-memo Assets and Liabilities."""
+    return [a for a in await stated_balance_service.list_balance_accounts(db) if not a.is_memo]
+
+
+async def _balances_step(db: AsyncSession, period: Period) -> CloseStep:
+    stated = {b.account_code for b in await stated_balance_service.list_balances(db, period.period_id)}
+    missing = [a for a in await _reconciled_accounts(db) if a.account_code not in stated]
+    reason = f"{_count(len(missing), 'account')} need{'s' if len(missing) == 1 else ''} a stated balance"
+    return _step("balances", reason, done=not missing)
+
+
+async def _reconcile_step(db: AsyncSession, period: Period, balances_done: bool) -> CloseStep:
+    if not balances_done:
+        return _step("reconcile", "Enter every stated balance first", done=False)
+    live = await recon_service.compute_account_balances(db, period)
+    rows = list(
+        await db.scalars(select(Reconciliation).where(Reconciliation.period_id == period.period_id))
+    )
+    if not rows:
+        # No balance accounts at all means nothing to reconcile.
+        return _step("reconcile", None, done=not live)
+    # Compare the last run with the data now: a run is only current if nothing it
+    # checked has changed since, deletions included.
+    current = {r.account_code for r in rows} == set(live) and all(
+        r.computed_balance == live[r.account_code]["computed_balance"]
+        and r.stated_balance == live[r.account_code]["stated_balance"]
+        for r in rows
+    )
+    if not current:
+        return _step("reconcile", None, done=False)
+    gaps = [r for r in rows if r.status != "reconciled"]
+    names = ", ".join(
+        f"{live[r.account_code]['account_name']} ({r.account_code})" for r in gaps
+    )
+    return _step("reconcile", f"Gaps on {names}", done=not gaps)
+
+
+async def _suggested_balances(db: AsyncSession, period: Period) -> list[SuggestedBalance]:
+    """Last month's stated balance, for each account with none yet and no activity this month.
+
+    Investment and retirement accounts are left out: their value moves with the
+    market whether or not anything was posted. Memo accounts too (they're a snapshot).
+    """
+    stated = {b.account_code for b in await stated_balance_service.list_balances(db, period.period_id)}
+    codes = [
+        a.account_code
+        for a in await _reconciled_accounts(db)
+        if a.account_code not in stated
+        and a.sub_category not in recon_service.INVESTMENT_SUBCATEGORIES
+    ]
+    if not codes:
+        return []
+    last_month = (period.period_start - timedelta(days=1)).replace(day=1)
+    previous = dict(
+        (
+            await db.execute(
+                select(StatedBalance.account_code, StatedBalance.stated_balance)
+                .join(Period, Period.period_id == StatedBalance.period_id)
+                .where(Period.period_start == last_month, StatedBalance.account_code.in_(codes))
+            )
+        ).tuples().all()
+    )
+    active = set(
+        await db.scalars(
+            select(JournalLine.account_code)
+            .join(JournalEntry, JournalEntry.entry_id == JournalLine.entry_id)
+            .where(JournalEntry.period_id == period.period_id, JournalLine.account_code.in_(codes))
+            .distinct()
+        )
+    )
+    return [
+        SuggestedBalance(account_code=code, stated_balance=previous[code], source="carried_forward")
+        for code in codes
+        if code in previous and code not in active
+    ]
+
+
+async def get_state(db: AsyncSession, period: Period) -> CloseState:
+    """Which step the month is on and what is in the way, worked out from its data."""
+    closed = period.status == "closed"
+    if closed:
+        steps = [_step(key, None, done=True) for key in STEP_NAMES]
+    else:
+        balances = await _balances_step(db, period)
+        steps = [
+            await _ingest_step(db, period),
+            await _review_step(db, period),
+            await _post_step(db, period),
+            balances,
+            await _reconcile_step(db, period, balances.done),
+        ]
+        first_open = next((s for s in steps if not s.done), None)
+        steps.append(
+            _step("close", first_open and f"Finish {STEP_NAMES[first_open.key].lower()} first", done=False)
+        )
+    return CloseState(
+        period=PeriodRead.model_validate(period),
+        current_step=next((s.key for s in steps if not s.done), "close"),
+        steps=steps,
+        suggested_balances=[] if closed else await _suggested_balances(db, period),
+    )
+
+
+# ── steps ────────────────────────────────────────────────────────────────────
+
+
+async def post(db: AsyncSession, period: Period) -> None:
+    """Post approved transactions. A row that can't post stays approved; `get_state` says why."""
+    await journal_service.post_period(db, period.period_id)
+    await db.commit()
+
+
+async def save_balances(db: AsyncSession, period: Period, items: list[StatedBalanceItem]) -> None:
+    try:
+        await period_service.upsert_balances(db, period.period_id, items)
+    except (period_service.PeriodError, stated_balance_service.BalanceError) as exc:
+        raise CloseError(str(exc)) from exc
+    await db.commit()
+
+
+async def reconcile(
+    db: AsyncSession,
+    period: Period,
+    background_tasks: BackgroundTasks | None = None,
+    user_id: uuid.UUID | None = None,
+) -> None:
+    """Reconcile, and clear each investment gap with an unrealized G/L entry, in one transaction.
+
+    A gap on an investment or retirement account is market movement, so it's posted
+    rather than reported. When every account ties out, the user's devices are told
+    the month can close.
+    """
+    balances_step = await _balances_step(db, period)
+    if not balances_step.done:
+        raise CloseError(balances_step.blocked_reason)
+    try:
+        rows, balances = await recon_service.run_reconciliation(db, period.period_id)
+        for row in rows:
+            if row.status != "reconciled" and balances[row.account_code]["is_investment"]:
+                await recon_service.post_unrealized_gl(db, period, row)
+    except recon_service.ReconciliationError as exc:
+        await db.rollback()
+        raise CloseError(str(exc)) from exc
+    clean = all(r.status == "reconciled" for r in rows)
+    await db.commit()
+
+    if clean and background_tasks is not None and user_id is not None:
+        # Background-scheduled so the response doesn't wait on APNs.
+        background_tasks.add_task(
+            apns_service.notify_user_background,
+            user_id,
+            title="Ready to close",
+            body=f"Period {period.period_start:%b %Y} is ready to close.",
+            extra={"period_id": str(period.period_id), "kind": "period_ready_to_close"},
+        )
+
+
+async def finish(db: AsyncSession, period: Period) -> None:
+    """Closing entries, the equity rollup and `closed`, in one transaction.
+
+    Refuses unless every earlier step is done, naming what's left (for reconcile,
+    the accounts with gaps). Entries already posted by hand are not posted twice.
+    """
+    state = await get_state(db, period)
+    for step in state.steps[:-1]:
+        if not step.done:
+            raise CloseError(f"{STEP_NAMES[step.key]} isn't done: {step.blocked_reason or 'run it first'}")
+    try:
+        closing = await recon_service.compute_temp_account_preview(db, period)
+        if not closing.closing_posted and (closing.income_accounts or closing.expense_accounts):
+            await recon_service.post_closing_entries(db, period.period_id)
+        rollup = await recon_service.compute_equity_rollup_preview(db, period)
+        if not rollup.rollup_posted and rollup.net_income_balance != 0:
+            await recon_service.post_equity_rollup(db, period.period_id)
+        await period_service.close_period(db, period.period_id)
+    except (
+        recon_service.ReconciliationError,
+        journal_service.JournalError,
+        period_service.PeriodError,
+    ) as exc:
+        await db.rollback()
+        raise CloseError(str(exc)) from exc
+    except Exception:
+        await db.rollback()
+        raise
+    await db.commit()
+    logger.info("Closed period %s", period.period_id)

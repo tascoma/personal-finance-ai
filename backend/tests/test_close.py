@@ -1,4 +1,4 @@
-"""Tests for the orchestrate-parse phase — service + HTTP route.
+"""Tests for the close workflow: ingest, get_state and each step, service and HTTP route.
 
 The router agent is stubbed with `stub_agent`;
 sub-agents (statement/paystub/mortgage) and the classifier are stubbed where
@@ -24,11 +24,15 @@ from app.agents.paystub import paystub_agent
 from app.agents.router import DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
+from app.models.journal import JournalEntry, JournalLine
+from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
+from app.models.reconciliation import Reconciliation
+from app.services import apns as apns_service
 from app.services import classify as classify_service
-from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
 from app.services.scrub import PrivateTerm
+from app.workflows import close
 from tests.conftest import stub_agent
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
@@ -37,7 +41,7 @@ from tests.conftest import stub_agent
 async def _run(session, period_id) -> SimpleNamespace:
     """Run the orchestration stream to the end and return its `complete` event."""
     complete: dict = {}
-    async for event in orchestrate_service.orchestrate_parse_stream(session, period_id):
+    async for event in close.ingest(session, await session.get(Period, period_id)):
         if event["event"] == "complete":
             complete = event
     return SimpleNamespace(**complete)
@@ -67,6 +71,20 @@ async def session_factory(db_engine):
                     is_memo=False,
                     is_active=True,
                 ),
+                # The rest are for the step tests: an investment account, the
+                # accounts closing and unrealized G/L post to, and two categories.
+                Account(account_code=110101, account_name="Brokerage", account_type="Asset",
+                        sub_category="Investments", normal_balance="debit"),
+                Account(account_code=400101, account_name="Salary", account_type="Income",
+                        sub_category="Earned Income", normal_balance="credit"),
+                Account(account_code=410103, account_name="Unrealized Market Gain/Loss",
+                        account_type="Income", sub_category="Investment Income", normal_balance="credit"),
+                Account(account_code=520101, account_name="Groceries", account_type="Expense",
+                        sub_category="Food", normal_balance="debit"),
+                Account(account_code=300103, account_name="Current Period Net Income",
+                        account_type="Equity", sub_category="Retained Equity", normal_balance="credit"),
+                Account(account_code=300102, account_name="Prior Period Net Worth",
+                        account_type="Equity", sub_category="Retained Equity", normal_balance="credit"),
             ]
         )
         await session.commit()
@@ -254,7 +272,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
         await session.refresh(doc)
 
     monkeypatch.setattr(
-        "app.services.orchestrate.extract_pdf_text",
+        "app.workflows.close.extract_pdf_text",
         lambda data, name: "stub paystub text",
     )
     stub_agent(monkeypatch, router_agent,
@@ -417,7 +435,7 @@ async def _digest_for(store, name: str, contents: str, keep_terms=(), redact_ter
         storage_key=key,
         parse_status="pending",
     )
-    return await orchestrate_service._build_digest(doc, keep_terms, redact_terms)
+    return await close._build_digest(doc, keep_terms, redact_terms)
 
 
 async def test_csv_digest_peek_is_scrubbed(store):
@@ -513,10 +531,271 @@ async def test_stream_route_reports_the_result(
     )
 
     response = await client.post(
-        f"/api/periods/{open_period.period_id}/orchestrate-parse/stream"
+        f"/api/periods/{open_period.period_id}/close/ingest"
     )
     assert response.status_code == 200
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     complete = next(e for e in events if e["event"] == "complete")
     assert complete["parsed"] == 1
     assert complete["failed"] == 0
+
+
+# ── state and steps ──────────────────────────────────────────────────────────
+
+BALANCE_CODES = (100101, 200101, 110101)
+
+
+async def _doc(factory, period, *, source=100101, name="bank.csv", parse_status="complete") -> Document:
+    async with factory() as session:
+        doc = Document(
+            period_id=period.period_id,
+            document_type="bank_statement",
+            file_name=name,
+            source_account_code=source,
+            parse_status=parse_status,
+        )
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+    return doc
+
+
+async def _txn(factory, period, doc, *, status, account=520101, amount="-5.00", desc="COFFEE") -> None:
+    async with factory() as session:
+        session.add(RawTransaction(
+            document_id=doc.document_id,
+            period_id=period.period_id,
+            txn_date=date(2026, 1, 2),
+            description=desc,
+            amount=Decimal(amount),
+            suggested_account_code=account,
+            classifier_confidence=Decimal("0.9"),
+            status=status,
+        ))
+        await session.commit()
+
+
+async def _state(factory, period_id):
+    async with factory() as session:
+        return await close.get_state(session, await session.get(Period, period_id))
+
+
+def _steps(state) -> dict:
+    return {s.key: s for s in state.steps}
+
+
+async def _balances(client, period, values: dict[int, str]):
+    return await client.post(
+        f"/api/periods/{period.period_id}/close/balances",
+        json=[{"account_code": c, "stated_balance": v} for c, v in values.items()],
+    )
+
+
+async def test_state_starts_on_ingest_and_moves_through_review_and_post(
+    session_factory, open_period, csv_bank_doc
+):
+    state = await _state(session_factory, open_period.period_id)
+    assert state.current_step == "ingest"
+    assert _steps(state)["ingest"].blocked_reason is None  # one click parses it
+
+    async with session_factory() as session:
+        doc = await session.get(Document, csv_bank_doc.document_id)
+        doc.parse_status = "complete"
+        await session.commit()
+    await _txn(session_factory, open_period, csv_bank_doc, status="staged")
+    state = await _state(session_factory, open_period.period_id)
+    assert state.current_step == "review"
+    assert _steps(state)["review"].blocked_reason == "1 transaction to review"
+    assert _steps(state)["close"].blocked_reason == "Finish review first"
+
+
+async def test_failed_document_blocks_ingest(session_factory, open_period):
+    await _doc(session_factory, open_period, parse_status="failed")
+    steps = _steps(await _state(session_factory, open_period.period_id))
+    assert not steps["ingest"].done
+    assert steps["ingest"].blocked_reason.startswith("1 document failed to parse")
+
+
+async def test_post_reports_rows_it_cannot_post_and_leaves_them(
+    client, session_factory, open_period
+):
+    good = await _doc(session_factory, open_period)
+    orphan = await _doc(session_factory, open_period, source=None, name="no-account.csv")
+    await _txn(session_factory, open_period, good, status="approved")
+    await _txn(session_factory, open_period, orphan, status="approved")
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/post")
+    assert response.status_code == 200
+    post = next(s for s in response.json()["steps"] if s["key"] == "post")
+    assert post["done"] is False
+    assert "no-account.csv has no source account" in post["blocked_reason"]
+
+    async with session_factory() as session:
+        statuses = {
+            t.document_id: t.status for t in (await session.scalars(select(RawTransaction))).all()
+        }
+    assert statuses == {good.document_id: "posted", orphan.document_id: "approved"}
+
+
+async def test_balances_suggest_last_month_only_for_quiet_non_investment_accounts(
+    session_factory, open_period
+):
+    async with session_factory() as session:
+        december = await period_service.create_period(session, 2025, 12)
+        await session.commit()
+    async with session_factory() as session:
+        await period_service.upsert_balances(session, december.period_id, [
+            close.StatedBalanceItem(account_code=100101, stated_balance="100.00"),
+            close.StatedBalanceItem(account_code=200101, stated_balance="50.00"),
+            close.StatedBalanceItem(account_code=110101, stated_balance="9000.00"),
+        ])
+        await session.commit()
+    # The card has activity this month, so last month's balance isn't a guess worth making.
+    card = await _doc(session_factory, open_period, source=200101, name="card.csv")
+    await _txn(session_factory, open_period, card, status="approved")
+    async with session_factory() as session:
+        await close.post(session, await session.get(Period, open_period.period_id))
+
+    state = await _state(session_factory, open_period.period_id)
+    assert [(s.account_code, s.stated_balance, s.source) for s in state.suggested_balances] == [
+        (100101, Decimal("100.00"), "carried_forward"),
+    ]
+    assert _steps(state)["balances"].blocked_reason == "3 accounts need a stated balance"
+
+
+async def test_reconcile_refuses_until_every_balance_is_stated(client, session_factory, open_period):
+    await _balances(client, open_period, {100101: "0"})
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    assert response.status_code == 400
+    assert "2 accounts need a stated balance" in response.json()["detail"]
+    async with session_factory() as session:
+        assert (await session.scalars(select(Reconciliation))).all() == []
+
+
+async def test_reconcile_clears_investment_gaps_and_pushes_when_clean(
+    client, session_factory, open_period, monkeypatch
+):
+    sent: list[dict] = []
+
+    async def fake_notify(user_id, **kwargs):
+        sent.append(kwargs)
+
+    monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    assert response.status_code == 200
+    reconcile = next(s for s in response.json()["steps"] if s["key"] == "reconcile")
+    assert reconcile["done"] is True
+    assert response.json()["current_step"] == "close"
+    assert [p["extra"]["kind"] for p in sent] == ["period_ready_to_close"]
+
+    async with session_factory() as session:
+        lines = (await session.scalars(select(JournalLine))).all()
+    assert {(line.account_code, line.debit_amount, line.credit_amount) for line in lines} == {
+        (110101, Decimal("250.00"), Decimal("0")),
+        (410103, Decimal("0"), Decimal("250.00")),
+    }
+
+
+async def test_reconcile_gap_names_the_account_and_sends_no_push(
+    client, session_factory, open_period, monkeypatch
+):
+    sent: list[dict] = []
+
+    async def fake_notify(user_id, **kwargs):
+        sent.append(kwargs)
+
+    monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    await _balances(client, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    reconcile = next(s for s in response.json()["steps"] if s["key"] == "reconcile")
+    assert reconcile["blocked_reason"] == "Gaps on Checking (100101)"
+    assert sent == []
+
+    finish = await client.post(f"/api/periods/{open_period.period_id}/close/finish")
+    assert finish.status_code == 400
+    assert "Checking (100101)" in finish.json()["detail"]
+
+
+async def test_a_change_after_reconciling_means_reconcile_again(client, session_factory, open_period):
+    await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "0"})
+    await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    assert _steps(await _state(session_factory, open_period.period_id))["reconcile"].done
+
+    await _balances(client, open_period, {100101: "7.00"})
+    reconcile = _steps(await _state(session_factory, open_period.period_id))["reconcile"]
+    assert not reconcile.done
+    assert reconcile.blocked_reason is None  # running it again is the fix
+
+
+async def _ready_to_close(client, session_factory, period) -> None:
+    """A month with income, an expense and every balance tying out."""
+    doc = await _doc(session_factory, period)
+    await _txn(session_factory, period, doc, status="approved", account=400101, amount="100.00", desc="PAY")
+    await _txn(session_factory, period, doc, status="approved", account=520101, amount="-30.00")
+    await client.post(f"/api/periods/{period.period_id}/close/post")
+    await _balances(client, period, {100101: "70.00", 200101: "0", 110101: "0"})
+    await client.post(f"/api/periods/{period.period_id}/close/reconcile")
+
+
+async def test_finish_posts_closing_entries_and_rollup_then_closes(client, session_factory, open_period):
+    await _ready_to_close(client, session_factory, open_period)
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/finish")
+    assert response.status_code == 200, response.text
+    assert response.json()["period"]["status"] == "closed"
+    assert all(s["done"] for s in response.json()["steps"])
+
+    async with session_factory() as session:
+        closing = (await session.scalars(select(JournalEntry).where(JournalEntry.is_closing.is_(True)))).all()
+    assert len(closing) == 2  # closing entries, then the rollup to 300102
+
+
+async def test_finish_failing_partway_changes_nothing(
+    client, session_factory, open_period, monkeypatch
+):
+    await _ready_to_close(client, session_factory, open_period)
+
+    async def broken_rollup(db, period_id):
+        raise RuntimeError("rollup failed")
+
+    monkeypatch.setattr(close.recon_service, "post_equity_rollup", broken_rollup)
+    async with session_factory() as session:
+        period = await session.get(Period, open_period.period_id)
+        with pytest.raises(RuntimeError):
+            await close.finish(session, period)
+
+    async with session_factory() as session:
+        assert (await session.get(Period, open_period.period_id)).status == "open"
+        closing = (await session.scalars(select(JournalEntry).where(JournalEntry.is_closing.is_(True)))).all()
+    assert closing == []
+
+
+async def test_ingest_one_document_skips_the_router(
+    client, session_factory, open_period, csv_bank_doc, monkeypatch
+):
+    stub_agent(monkeypatch, router_agent, AsyncMock(side_effect=AssertionError("router ran")))
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/ingest",
+        json={"document_id": str(csv_bank_doc.document_id)},
+    )
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    complete = next(e for e in events if e["event"] == "complete")
+    assert (complete["parsed"], complete["failed"]) == (1, 0)
+
+
+async def test_reparse_refuses_a_document_with_posted_rows(
+    client, session_factory, open_period, csv_bank_doc
+):
+    await _txn(session_factory, open_period, csv_bank_doc, status="posted")
+    for url, body in (
+        (f"/api/periods/{open_period.period_id}/close/ingest", {"document_id": str(csv_bank_doc.document_id)}),
+        (f"/api/periods/{open_period.period_id}/documents/{csv_bank_doc.document_id}/parse", None),
+    ):
+        response = await client.post(url, json=body)
+        assert response.status_code == 400, url
+        assert "unpost it first" in response.json()["detail"]
+    async with session_factory() as session:
+        assert len((await session.scalars(select(RawTransaction))).all()) == 1

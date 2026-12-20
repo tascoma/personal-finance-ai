@@ -1,13 +1,12 @@
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.agents.models import AgentError
-from app.dependencies.auth import CurrentUserId, get_current_user_id
+from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
 from app.dependencies.period import ExistingPeriod, OpenPeriod
 from app.schemas.api_responses import ReconcilePageResponse, UnrealizedGlRequest
-from app.services import apns as apns_service
 from app.services import reconciliation as recon_service
 
 logger = logging.getLogger(__name__)
@@ -27,25 +26,13 @@ async def get_reconcile_page(
 async def run_reconciliation(
     db: DbSession,
     period: OpenPeriod,
-    background_tasks: BackgroundTasks,
-    user_id: CurrentUserId,
 ) -> ReconcilePageResponse:
+    """Superseded by POST /close/reconcile, which also clears investment gaps; removed in step 6."""
     try:
         rows, balances = await recon_service.run_reconciliation(db, period.period_id)
     except recon_service.ReconciliationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await db.commit()
-
-    # Every account ties out: tell the user's other devices the month can close.
-    # Background-scheduled so the response doesn't wait on APNs.
-    if rows and all(r.status == "reconciled" for r in rows):
-        background_tasks.add_task(
-            apns_service.notify_user_background,
-            user_id,
-            title="Ready to close",
-            body=f"Period {period.period_start:%b %Y} is ready to close.",
-            extra={"period_id": str(period.period_id), "kind": "period_ready_to_close"},
-        )
     return await recon_service.build_page(db, period, balances=balances)
 
 

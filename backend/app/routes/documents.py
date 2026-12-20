@@ -5,13 +5,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
-from app.dependencies.period import open_period
+from app.dependencies.period import OpenPeriod, open_period
 from app.models.document import Document
 from app.schemas.api_responses import CountResult, OperationResult, SourceAccountRequest
 from app.schemas.document import DocumentRead
 from app.services import document as document_service
 from app.services import journal as journal_service
 from app.services.file_readers import ParseError
+from app.workflows import close
 
 logger = logging.getLogger(__name__)
 
@@ -66,31 +67,21 @@ async def delete_document(
     return OperationResult(ok=True)
 
 
-@router.post("/{document_id}/parse", dependencies=[Depends(open_period)])
+@router.post("/{document_id}/parse")
 async def parse_document(
     db: DbSession,
-    period_id: uuid.UUID,
     document_id: uuid.UUID,
+    period: OpenPeriod,
 ) -> DocumentRead:
+    """Parse the document again with its current type and source account, then classify."""
     try:
-        doc = await document_service.parse_and_classify(db, period_id, document_id)
-    except ParseError as exc:
-        logger.info("Parse refused for document %s: %s", document_id, exc)
-        await _mark_failed(db, document_id)
+        doc = await close.reparse(db, period, document_id)
+    except close.CloseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.error("Parse failed for document %s: %s", document_id, exc, exc_info=True)
-        await _mark_failed(db, document_id)
-        raise HTTPException(status_code=500, detail="Document parsing failed") from exc
-    await db.commit()
-    return _found(doc)
-
-
-async def _mark_failed(db: DbSession, document_id: uuid.UUID) -> None:
-    """Undo the failed parse's writes, then record the failure."""
-    await db.rollback()
-    await document_service.mark_parse_failed(db, document_id)
-    await db.commit()
+    except ParseError as exc:
+        logger.info("Parse failed for document %s: %s", document_id, exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DocumentRead.model_validate(doc)
 
 
 @router.post("/{document_id}/unpost", dependencies=[Depends(open_period)])

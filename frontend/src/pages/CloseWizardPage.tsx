@@ -1,12 +1,12 @@
 import { useState, useCallback } from 'react'
 import { useParams, Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchPeriodDetail, closePeriod as closePeriodApi, saveBalances } from '../api/periods'
-import { orchestrateParseStream } from '../api/periods'
-import { fetchJournalPage, classifyTransactions, postTransactions, createManualJournalEntry } from '../api/journal'
-import type { OrchestrationEvent, ManualJournalEntryCreate } from '../types'
+import { fetchPeriodDetail } from '../api/periods'
+import { fetchCloseState, ingestStream, closePost, closeSaveBalances, closeReconcile, closeFinish } from '../api/close'
+import { fetchJournalPage, classifyTransactions, createManualJournalEntry } from '../api/journal'
+import type { OrchestrationEvent, ManualJournalEntryCreate, CloseStepKey, CloseState } from '../types'
 import { approveAllStaged, approveTransaction, updateTransactionAccount, rejectTransaction } from '../api/transactions'
-import { fetchReconcilePage, runReconciliation, postUnrealizedGl, postClosingEntries, postEquityRollup } from '../api/reconciliation'
+import { fetchReconcilePage } from '../api/reconciliation'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
@@ -16,13 +16,13 @@ import { useToast } from '../contexts/useToast'
 import ConfidencePill from '../components/ConfidencePill'
 import { fmtDebitCredit, fmtMoney, fmtPeriod } from '../utils/format'
 
-const WIZARD_STEPS = [
-  { key: 'docs',      name: 'Documents parsed',      hint: 'All statements uploaded' },
-  { key: 'classify',  name: 'Approve transactions',  hint: 'Review extracted data' },
-  { key: 'journal',   name: 'Review journal entries', hint: 'Inspect posted entries' },
-  { key: 'balances',  name: 'Stated balances',       hint: 'Enter month-end amounts' },
-  { key: 'reconcile', name: 'Reconcile',             hint: 'Verify account gaps' },
-  { key: 'post',      name: 'Post & close',          hint: 'Final review' },
+const WIZARD_STEPS: { key: string; closeKey: CloseStepKey; name: string; hint: string }[] = [
+  { key: 'docs', closeKey: 'ingest',     name: 'Documents parsed',      hint: 'All statements uploaded' },
+  { key: 'classify', closeKey: 'review',  name: 'Approve transactions',  hint: 'Review extracted data' },
+  { key: 'journal', closeKey: 'post',   name: 'Review journal entries', hint: 'Inspect posted entries' },
+  { key: 'balances', closeKey: 'balances',  name: 'Stated balances',       hint: 'Enter month-end amounts' },
+  { key: 'reconcile', closeKey: 'reconcile', name: 'Reconcile',             hint: 'Verify account gaps' },
+  { key: 'post', closeKey: 'close',      name: 'Post & close',          hint: 'Final review' },
 ]
 
 type ParseLogEntry = { label: string; detail?: string; status: 'running' | 'done' | 'error' | 'warn' }
@@ -53,7 +53,7 @@ function handleEvent(
       } else if (ev.status === 'needs_review') {
         updateLast({ status: 'warn', detail: 'needs review — no source account matched' })
       } else {
-        updateLast({ status: 'error', detail: 'failed' })
+        updateLast({ status: 'error', detail: ev.error ? `failed — ${ev.error}` : 'failed' })
       }
       break
     case 'classifying':
@@ -76,8 +76,7 @@ export default function CloseWizardPage() {
   const qc = useQueryClient()
   const { ask, confirmDialog } = useConfirm()
   const toast = useToast()
-  const [step, setStep] = useState(0)
-  const [completed, setCompleted] = useState<Record<number, boolean>>({})
+  const [openStep, setStep] = useState<number | null>(null)
   const [balanceValues, setBalanceValues] = useState<Record<number, string>>({})
   const [reconError, setReconError] = useState<string | null>(null)
   const [showEntryForm, setShowEntryForm] = useState(false)
@@ -94,6 +93,25 @@ export default function CloseWizardPage() {
     staleTime: 30_000,
     enabled: !!periodId,
   })
+  const { data: closeState } = useQuery({
+    queryKey: ['close', periodId],
+    queryFn: () => fetchCloseState(periodId!),
+    staleTime: 30_000,
+    enabled: !!periodId,
+  })
+  // Open on the step the backend says is current, once.
+  if (openStep === null && closeState) {
+    setStep(Math.max(0, WIZARD_STEPS.findIndex(s => s.closeKey === closeState.current_step)))
+  }
+  const step = openStep ?? 0
+  const closeStep = (i: number) => closeState?.steps.find(s => s.key === WIZARD_STEPS[i].closeKey)
+  const stepDone = (i: number) => closeStep(i)?.done ?? false
+  const blockedReason = (i: number) => closeStep(i)?.blocked_reason ?? null
+  const setCloseData = (d: CloseState) => qc.setQueryData(['close', periodId], d)
+  const suggestionFor = (code: number) => closeState?.suggested_balances.find(b => b.account_code === code)
+  const initialBalance = (code: number): string | undefined =>
+    periodData?.stated_balances[code] ?? suggestionFor(code)?.stated_balance
+
   const { data: journalData } = useQuery({
     queryKey: ['journal', periodId],
     queryFn: () => fetchJournalPage(periodId!),
@@ -118,10 +136,11 @@ export default function CloseWizardPage() {
       setParseLog(prev => prev.length === 0 ? prev : [...prev.slice(0, -1), { ...prev[prev.length - 1], ...patch }])
 
     try {
-      for await (const ev of orchestrateParseStream(periodId!)) {
+      for await (const ev of ingestStream(periodId!)) {
         handleEvent(ev, append, updateLast)
       }
       qc.invalidateQueries({ queryKey: ['period', periodId] })
+      qc.invalidateQueries({ queryKey: ['close', periodId] })
     } catch (e) {
       updateLast({ status: 'error' })
       append({ label: e instanceof Error ? e.message : 'Unexpected error', status: 'error' })
@@ -140,8 +159,9 @@ export default function CloseWizardPage() {
     onError: (e: Error) => toast.error(`Could not approve transactions: ${e.message}`),
   })
   const postTxns = useMutation({
-    mutationFn: () => postTransactions(periodId!),
-    onSuccess: () => {
+    mutationFn: () => closePost(periodId!),
+    onSuccess: (d) => {
+      setCloseData(d)
       qc.invalidateQueries({ queryKey: ['journal', periodId] })
       qc.invalidateQueries({ queryKey: ['period', periodId] })
       toast.success('Transactions posted')
@@ -217,37 +237,30 @@ export default function CloseWizardPage() {
     },
   })
   const saveBalancesMut = useMutation({
-    mutationFn: () => saveBalances(
+    mutationFn: () => closeSaveBalances(
       periodId!,
       (periodData?.balance_accounts ?? []).map(a => ({
         account_code: a.account_code,
-        stated_balance: balanceValues[a.account_code] ?? (periodData?.stated_balances[a.account_code] ?? '0'),
+        stated_balance: balanceValues[a.account_code] ?? initialBalance(a.account_code) ?? '0',
       })),
     ),
-    onSuccess: () => toast.success('Stated balances saved'),
+    onSuccess: (d) => { setCloseData(d); toast.success('Stated balances saved') },
     onError: (e: Error) => toast.error(`Could not save balances: ${e.message}`),
   })
   const runRecon = useMutation({
-    mutationFn: () => runReconciliation(periodId!),
-    onSuccess: (d) => { setReconError(null); qc.setQueryData(['reconcile', periodId], d) },
+    mutationFn: () => closeReconcile(periodId!),
+    onSuccess: (d) => { setReconError(null); setCloseData(d); qc.invalidateQueries({ queryKey: ['reconcile', periodId] }) },
     onError: (e: Error) => setReconError(e.message),
-  })
-  const postUnrealized = useMutation({
-    mutationFn: (code: number) => postUnrealizedGl(periodId!, code),
-    onSuccess: (d) => { setReconError(null); qc.setQueryData(['reconcile', periodId], d) },
-    onError: (e: Error) => setReconError(e.message),
-  })
-  const postClosing = useMutation({
-    mutationFn: async () => {
-      await postClosingEntries(periodId!)
-      return postEquityRollup(periodId!)
-    },
-    onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d),
-    onError: (e: Error) => toast.error(`Could not post closing entries: ${e.message}`),
   })
   const closePeriod = useMutation({
-    mutationFn: () => closePeriodApi(periodId!),
-    onSuccess: () => { invalidatePeriod(); setCompleted((c) => ({ ...c, 5: true })); toast.success('Period closed') },
+    mutationFn: () => closeFinish(periodId!),
+    onSuccess: (d) => {
+      setCloseData(d)
+      invalidatePeriod()
+      qc.invalidateQueries({ queryKey: ['close', periodId] })
+      qc.invalidateQueries({ queryKey: ['reconcile', periodId] })
+      toast.success('Period closed')
+    },
     onError: (e: Error) => toast.error(`Could not close the period: ${e.message}`),
   })
 
@@ -294,7 +307,6 @@ export default function CloseWizardPage() {
   }
 
   function advance() {
-    setCompleted((c) => ({ ...c, [step]: true }))
     if (step < WIZARD_STEPS.length - 1) setStep(step + 1)
   }
 
@@ -324,11 +336,11 @@ export default function CloseWizardPage() {
           {/* Sidebar nav */}
           <div className="wizard-side">
             {WIZARD_STEPS.map((s, i) => {
-              const cls = completed[i] ? 'done' : i === step ? 'active' : ''
+              const cls = stepDone(i) ? 'done' : i === step ? 'active' : ''
               return (
                 <div key={s.key} className={`wizard-step ${cls}`} onClick={() => setStep(i)}>
                   <div className="wizard-step-num">
-                    {completed[i] ? <SvgIcon name="check" size={12} strokeWidth={2.5} /> : i + 1}
+                    {stepDone(i) ? <SvgIcon name="check" size={12} strokeWidth={2.5} /> : i + 1}
                   </div>
                   <div>
                     <div className="wizard-step-name">{s.name}</div>
@@ -350,6 +362,7 @@ export default function CloseWizardPage() {
                   <div className="wizard-body-sub">Confirm every statement is parsed before approving transactions.</div>
                 </div>
                 <div className="wizard-body-bd">
+                  <BlockedReason reason={blockedReason(0)} />
                   <div className="grid grid-3 mb-4">
                     <CountTile label="Parsed" count={parsedCount} color="var(--green)" />
                     <CountTile label="Pending" count={docs.filter(d => d.parse_status === 'pending').length} color="var(--amber)" />
@@ -424,6 +437,7 @@ export default function CloseWizardPage() {
                   </div>
                 </div>
                 <div className="wizard-body-bd" style={{ padding: 0 }}>
+                  <BlockedReason reason={blockedReason(1)} pad />
                   {journalData ? (
                     <div className="tbl-scroll">
                       <table className="tbl">
@@ -542,6 +556,7 @@ export default function CloseWizardPage() {
                   </div>
                 </div>
                 <div className="wizard-body-bd">
+                  <BlockedReason reason={blockedReason(2)} />
                   {showEntryForm && journalData && (
                     <div className="card mb-4">
                       <div className="card-hd spread">
@@ -742,6 +757,7 @@ export default function CloseWizardPage() {
                   <div className="wizard-body-sub">Type the ending balance shown on each statement.</div>
                 </div>
                 <div className="wizard-body-bd">
+                  <BlockedReason reason={blockedReason(3)} />
                   <div className="stack gap-4">
                     {periodData.balance_accounts.map((a) => (
                       <div className="spread" key={a.account_code} style={{ padding: '12px 0', borderBottom: '1px solid var(--line)' }}>
@@ -749,15 +765,20 @@ export default function CloseWizardPage() {
                           <div style={{ fontSize: 13, fontWeight: 500 }}>{a.account_name}</div>
                           <div className="muted mono" style={{ fontSize: 11.5 }}>{a.account_code} · {a.sub_category}</div>
                         </div>
+                        <div className="row gap-2" style={{ alignItems: 'center' }}>
+                        {periodData.stated_balances[a.account_code] == null && balanceValues[a.account_code] == null && suggestionFor(a.account_code) && (
+                          <span className="muted" style={{ fontSize: 11 }}>carried forward</span>
+                        )}
                         <input
                           className="inp mono"
                           style={{ width: 150, textAlign: 'right' }}
                           type="number"
                           step="0.01"
-                          value={balanceValues[a.account_code] ?? (periodData.stated_balances[a.account_code] ?? '')}
+                          value={balanceValues[a.account_code] ?? initialBalance(a.account_code) ?? ''}
                           placeholder="0.00"
                           onChange={(e) => setBalanceValues(prev => ({ ...prev, [a.account_code]: e.target.value }))}
                         />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -790,6 +811,7 @@ export default function CloseWizardPage() {
                   </button>
                 </div>
                 <div className="wizard-body-bd" style={{ padding: 0 }}>
+                  <BlockedReason reason={blockedReason(4)} pad />
                   {reconError && (
                     <p style={{ padding: '12px 16px', color: 'var(--red)', fontSize: 13 }}>{reconError}</p>
                   )}
@@ -806,7 +828,7 @@ export default function CloseWizardPage() {
                         {parseFloat(r.gap) === 0
                           ? <StatusBadge status="reconciled" />
                           : r.is_investment
-                            ? <button className="btn btn-secondary btn-sm" disabled={postUnrealized.isPending} onClick={() => postUnrealized.mutate(r.account_code)}>Post G/L</button>
+                            ? <span className="muted" style={{ fontSize: 12 }}>auto G/L</span>
                             : <button className="btn btn-secondary btn-sm" disabled>Fix</button>
                         }
                       </div>
@@ -814,7 +836,7 @@ export default function CloseWizardPage() {
                   )) : !reconError && <p className="muted" style={{ padding: 16 }}>Click "Run reconciliation" to compare balances.</p>}
                 </div>
                 <div className="wizard-body-ft">
-                  <span className="muted" style={{ fontSize: 12 }}>You can post adjusting entries from the Reconcile tab.</span>
+                  <span className="muted" style={{ fontSize: 12 }}>Investment gaps are cleared automatically as unrealized gains or losses. You can post adjusting entries from the Reconcile tab.</span>
                   <button className="btn btn-primary" onClick={advance}>Continue to post <SvgIcon name="arrow" size={14} /></button>
                 </div>
               </>
@@ -823,7 +845,7 @@ export default function CloseWizardPage() {
             {/* Step 5: Post & Close */}
             {step === 5 && (
               <>
-                {completed[5] ? (
+                {stepDone(5) || period.status === 'closed' ? (
                   <>
                     <div className="wizard-body-hd">
                       <div className="wizard-body-title">Period closed</div>
@@ -848,17 +870,11 @@ export default function CloseWizardPage() {
                       <div className="wizard-body-sub">Post journal entries and close the period. This locks the period.</div>
                     </div>
                     <div className="wizard-body-bd">
+                      <BlockedReason reason={blockedReason(5)} />
                       <div className="grid grid-3 mb-4">
                         <CountTile label="Approved txns" count={journalData?.approved.length ?? 0} color="var(--accent)" />
                         <CountTile label="Journal entries" count={journalData?.entries.length ?? 0} color="var(--accent)" />
                         <CountTile label="Closing entries" count={reconData?.temp_preview?.closing_posted ? 2 : 0} color="var(--accent)" />
-                      </div>
-                      <div className="row gap-3 mb-4">
-                        {reconData?.temp_preview && !reconData.temp_preview.closing_posted && (
-                          <button className="btn btn-secondary btn-sm" disabled={postClosing.isPending} onClick={() => postClosing.mutate()}>
-                            {postClosing.isPending ? 'Posting…' : 'Post closing entries'}
-                          </button>
-                        )}
                       </div>
                       {reconData?.temp_preview && (
                         <div className="stack gap-4">
@@ -918,7 +934,7 @@ export default function CloseWizardPage() {
                       <span className="muted" style={{ fontSize: 12 }}>Closing is reversible — periods can be reopened.</span>
                       <button
                         className="btn btn-primary"
-                        disabled={closePeriod.isPending}
+                        disabled={closePeriod.isPending || !!blockedReason(5)}
                         onClick={() => ask({ title: 'Close this period?', message: 'This locks all journal entries for the period.', confirmLabel: 'Post & close', onConfirm: () => closePeriod.mutate() })}
                       >
                         {closePeriod.isPending ? <><span className="parsing-dots"><span/><span/><span/></span> Closing…</> : <>Post & close <SvgIcon name="check" size={14} /></>}
@@ -934,6 +950,10 @@ export default function CloseWizardPage() {
       {confirmDialog}
     </Layout>
   )
+}
+
+function BlockedReason({ reason, pad }: { reason: string | null; pad?: boolean }) {
+  return reason ? <p className="muted mb-4" style={{ fontSize: 12.5, color: 'var(--amber)', ...(pad ? { padding: '12px 16px 0' } : {}) }}>{reason}</p> : null
 }
 
 function CountTile({ label, count, color }: { label: string; count: number; color: string }) {

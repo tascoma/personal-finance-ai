@@ -23,6 +23,7 @@ export interface OrchestrationEvent {
   classifier_ran?: boolean
   classifier_updated?: number
   message?: string
+  error?: string
 }
 
 // ── Core domain types ──────────────────────────────────────────────
@@ -453,3 +454,24 @@ export interface StatedBalanceItem {
 
 // ── Orchestration ──────────────────────────────────────────────────
 
+
+export type CloseStepKey = 'ingest' | 'review' | 'post' | 'balances' | 'reconcile' | 'close'
+
+export interface CloseStep {
+  key: CloseStepKey
+  done: boolean
+  blocked_reason: string | null
+}
+
+export interface SuggestedBalance {
+  account_code: number
+  stated_balance: string
+  source: 'carried_forward'
+}
+
+export interface CloseState {
+  period: Period
+  current_step: CloseStepKey
+  steps: CloseStep[]
+  suggested_balances: SuggestedBalance[]
+}

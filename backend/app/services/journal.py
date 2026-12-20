@@ -160,11 +160,17 @@ async def delete_entry(
     logger.info("Deleted journal entry %s (created_by=%s)", entry_id, entry.created_by)
 
 
-async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
-    """Post all approved transactions for the period as journal entries.
+_Built = tuple[JournalEntry, list[JournalLine], list[RawTransaction]]
 
-    Returns the number of JournalEntry records created. Skips entries that
-    fail validation (missing accounts, unbalanced paystub) and logs a warning.
+
+async def _build_period_entries(
+    db: AsyncSession, period_id: uuid.UUID
+) -> tuple[list[_Built], list[str]]:
+    """Build the entries for every approved, unposted transaction, without adding them.
+
+    Returns (entries, problems): each entry with the transactions it posts, and one
+    message per transaction or document that can't post (no source account, no
+    category, an unbalanced paystub). Those rows stay approved.
     """
     txns_result = await db.scalars(
         select(RawTransaction)
@@ -177,7 +183,7 @@ async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
     )
     approved: Sequence[RawTransaction] = txns_result.all()
     if not approved:
-        return 0
+        return [], []
 
     doc_ids = {t.document_id for t in approved}
     docs_result = await db.scalars(
@@ -206,10 +212,7 @@ async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
     statement_txns: list[RawTransaction] = []
 
     for txn in approved:
-        doc = docs_by_id.get(txn.document_id)
-        if doc is None:
-            logger.warning("Transaction %s has no document — skipping", txn.raw_txn_id)
-            continue
+        doc = docs_by_id[txn.document_id]
         if doc.document_type == "paystub":
             paystub_groups.setdefault(doc.document_id, []).append(txn)
         elif doc.document_type == "mortgage_statement":
@@ -217,56 +220,58 @@ async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
         else:
             statement_txns.append(txn)
 
-    entries_created = 0
+    built: list[_Built] = []
+    problems: list[str] = []
 
     for txn in statement_txns:
-        doc = docs_by_id[txn.document_id]
         try:
-            entry, lines = _build_statement_entry(txn, doc, accounts_by_code)
+            entry, lines = _build_statement_entry(txn, docs_by_id[txn.document_id], accounts_by_code)
         except JournalError as exc:
-            logger.warning("Skipping statement txn %s: %s", txn.raw_txn_id, exc)
+            problems.append(str(exc))
             continue
-        db.add(entry)
-        for line in lines:
-            db.add(line)
-        txn.status = "posted"
-        txn.journal_entry_id = entry.entry_id
-        entries_created += 1
+        built.append((entry, lines, [txn]))
 
     for doc_id, group in paystub_groups.items():
-        doc = docs_by_id[doc_id]
         try:
-            period_entries = _build_paystub_entries(doc, group, accounts_by_code)
+            built.extend(_build_paystub_entries(docs_by_id[doc_id], group, accounts_by_code))
         except JournalError as exc:
-            logger.warning("Skipping paystub doc %s: %s", doc_id, exc)
-            continue
-        for entry, lines, txn_group in period_entries:
-            db.add(entry)
-            for line in lines:
-                db.add(line)
-            for txn in txn_group:
-                txn.status = "posted"
-                txn.journal_entry_id = entry.entry_id
-            entries_created += 1
+            problems.append(str(exc))
 
     for doc_id, group in mortgage_groups.items():
-        doc = docs_by_id[doc_id]
         try:
-            entry, lines = _build_mortgage_entry(doc, group, accounts_by_code)
+            entry, lines = _build_mortgage_entry(docs_by_id[doc_id], group, accounts_by_code)
         except JournalError as exc:
-            logger.warning("Skipping mortgage doc %s: %s", doc_id, exc)
+            problems.append(str(exc))
             continue
+        built.append((entry, lines, group))
+
+    return built, problems
+
+
+async def posting_status(db: AsyncSession, period_id: uuid.UUID) -> tuple[int, list[str]]:
+    """(entries ready to post, why the rest can't), without posting anything."""
+    built, problems = await _build_period_entries(db, period_id)
+    return len(built), problems
+
+
+async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
+    """Post all approved transactions for the period as journal entries.
+
+    Returns the number of JournalEntry records created. Rows that can't post
+    (see `posting_status`) stay approved.
+    """
+    built, problems = await _build_period_entries(db, period_id)
+    for problem in problems:
+        logger.warning("Not posted in period %s: %s", period_id, problem)
+    for entry, lines, txns in built:
         db.add(entry)
-        for line in lines:
-            db.add(line)
-        for txn in group:
+        db.add_all(lines)
+        for txn in txns:
             txn.status = "posted"
             txn.journal_entry_id = entry.entry_id
-        entries_created += 1
-
     await db.flush()
-    logger.info("Posted %d journal entries for period %s", entries_created, period_id)
-    return entries_created
+    logger.info("Posted %d journal entries for period %s", len(built), period_id)
+    return len(built)
 
 
 def _build_statement_entry(
@@ -275,9 +280,9 @@ def _build_statement_entry(
     accounts_by_code: dict[int, Account],
 ) -> tuple[JournalEntry, list[JournalLine]]:
     if doc.source_account_code is None:
-        raise JournalError(f"Document {doc.document_id} has no source_account_code")
+        raise JournalError(f"{doc.file_name} has no source account")
     if txn.suggested_account_code is None:
-        raise JournalError(f"Transaction {txn.raw_txn_id} has no suggested_account_code")
+        raise JournalError(f"{txn.description!r} ({txn.txn_date}) has no account")
     if doc.source_account_code not in accounts_by_code:
         raise JournalError(f"Source account {doc.source_account_code} not found")
     if txn.suggested_account_code not in accounts_by_code:
@@ -318,14 +323,13 @@ def _build_mortgage_entry(
     credited to the document's source_account_code (checking).
     """
     if doc.source_account_code is None:
-        raise JournalError(f"Mortgage document {doc.document_id} has no source_account_code")
+        raise JournalError(f"{doc.file_name} has no source account")
     if doc.source_account_code not in accounts_by_code:
         raise JournalError(f"Source account {doc.source_account_code} not found")
     for txn in txns:
         if txn.suggested_account_code is None:
             raise JournalError(
-                f"Mortgage transaction {txn.raw_txn_id} ({txn.description!r}) "
-                "has no suggested_account_code"
+                f"{doc.file_name}: {txn.description!r} has no account"
             )
         if txn.suggested_account_code not in accounts_by_code:
             raise JournalError(f"Account {txn.suggested_account_code} not found")
@@ -356,7 +360,7 @@ def _build_mortgage_entry(
 
     if total <= _ZERO:
         raise JournalError(
-            f"Mortgage document {doc.document_id} has no positive payment components"
+            f"{doc.file_name} has no positive payment components"
         )
 
     lines.append(JournalLine(
@@ -437,7 +441,7 @@ def _build_paystub_entries(
                     source_code = txn.suggested_account_code
     if source_code is None:
         raise JournalError(
-            f"Paystub document {doc.document_id} has no deposit account — "
+            f"{doc.file_name} has no deposit account — "
             "assign the checking account to the net pay line before posting"
         )
 
@@ -478,8 +482,7 @@ def _build_single_paystub_entry(
     for txn in txns:
         if txn.suggested_account_code is None:
             raise JournalError(
-                f"Paystub transaction {txn.raw_txn_id} ({txn.description!r}) "
-                "has no suggested_account_code"
+                f"{doc.file_name}: {txn.description!r} has no account"
             )
         if txn.suggested_account_code not in accounts_by_code:
             raise JournalError(f"Account {txn.suggested_account_code} not found")
@@ -514,7 +517,7 @@ def _build_single_paystub_entry(
     )
     if net_pay <= _ZERO:
         raise JournalError(
-            f"Paystub net pay computed as {net_pay} — check for missing earning lines"
+            f"{doc.file_name}: net pay computed as {net_pay} — check for missing earning lines"
         )
     lines.append(JournalLine(
         entry_id=eid,

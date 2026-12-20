@@ -51,12 +51,12 @@ from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
 from app.services import (  # noqa: E402
     classify,
-    orchestrate,
     parse,
     reconciliation,
     statement_mapper,
     storage,
 )
+from app.workflows import close  # noqa: E402
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -92,8 +92,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     return fake
 
 
-# The services that run an agent. Each calls `get_model(AGENT_MODEL)` before `agent.run`.
-AGENT_SERVICES = (classify, orchestrate, parse, reconciliation, statement_mapper)
+# The modules that run an agent. Each calls `get_model(AGENT_MODEL)` before `agent.run`.
+AGENT_SERVICES = (classify, close, parse, reconciliation, statement_mapper)
 
 
 @pytest.fixture(autouse=True)
