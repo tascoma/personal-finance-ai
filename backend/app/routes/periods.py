@@ -2,20 +2,18 @@ import json
 import logging
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
-from app.dependencies.auth import CurrentUserId, get_current_user_id
+from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
-from app.dependencies.period import ExistingPeriod
+from app.dependencies.period import ExistingPeriod, OpenPeriod
 from app.schemas.api_responses import (
     OperationResult,
     PeriodDetailResponse,
     StatedBalanceItem,
-    StatusUpdateRequest,
 )
 from app.schemas.period import PeriodCreate, PeriodRead
-from app.services import apns as apns_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
 from app.services import stated_balance as stated_balance_service
@@ -57,45 +55,15 @@ async def get_period_detail(
     return await period_service.get_period_detail(db, period)
 
 
-@router.post("/{period_id}/status")
-async def update_period_status(
-    db: DbSession,
-    period_id: uuid.UUID,
-    body: StatusUpdateRequest,
-    background_tasks: BackgroundTasks,
-    user_id: CurrentUserId,
-) -> PeriodRead:
-    try:
-        period = await period_service.update_status(db, period_id, body.new_status)
-    except period_service.PeriodError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    logger.info("Updated period %s status to %s", period_id, body.new_status)
-
-    # When the user advances the workflow to pending_close, push a reminder to
-    # their other devices. Background-scheduled so the HTTP response doesn't
-    # wait on APNs latency.
-    if body.new_status == "pending_close":
-        background_tasks.add_task(
-            apns_service.notify_user_background,
-            user_id,
-            title="Ready to close",
-            body=f"Period {period.period_start:%b %Y} is ready to close.",
-            extra={"period_id": str(period_id), "kind": "period_pending_close"},
-        )
-
-    return PeriodRead.model_validate(period)
-
-
-@router.post("/{period_id}/step-back")
-async def step_back_period(
+@router.post("/{period_id}/close")
+async def close_period(
     db: DbSession,
     period_id: uuid.UUID,
 ) -> PeriodRead:
     try:
-        period = await period_service.step_back(db, period_id)
+        period = await period_service.close_period(db, period_id)
     except period_service.PeriodError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    logger.info("Stepped back period %s to %s", period_id, period.status)
     return PeriodRead.model_validate(period)
 
 
@@ -129,6 +97,7 @@ async def delete_period(
 async def orchestrate_parse_stream(
     db: DbSession,
     period_id: uuid.UUID,
+    period: OpenPeriod,
 ) -> StreamingResponse:
     """SSE endpoint that streams orchestration progress as newline-delimited JSON events."""
     async def event_generator() -> object:
@@ -146,6 +115,7 @@ async def upsert_balances(
     db: DbSession,
     period_id: uuid.UUID,
     body: list[StatedBalanceItem],
+    period: OpenPeriod,
 ) -> OperationResult:
     try:
         await period_service.upsert_balances(db, period_id, body)

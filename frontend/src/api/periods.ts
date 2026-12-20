@@ -19,12 +19,8 @@ export function createPeriod(body: PeriodCreate): Promise<Period> {
   return post<Period>('/periods', body)
 }
 
-export function updatePeriodStatus(periodId: string, newStatus: string): Promise<Period> {
-  return post<Period>(`/periods/${periodId}/status`, { new_status: newStatus })
-}
-
-export function stepBackPeriod(periodId: string): Promise<Period> {
-  return post<Period>(`/periods/${periodId}/step-back`)
+export function closePeriod(periodId: string): Promise<Period> {
+  return post<Period>(`/periods/${periodId}/close`)
 }
 
 export function reopenPeriod(periodId: string): Promise<Period> {

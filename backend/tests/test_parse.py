@@ -634,19 +634,6 @@ async def test_parse_refuses_unknown_doc_type(
         assert refreshed.parse_status == "failed"
 
 
-async def test_parse_blocked_when_period_not_open(
-    session_factory, csv_document, open_period
-):
-    async with session_factory() as session:
-        await period_service.update_status(
-            session, open_period.period_id, "pending_review"
-        )
-
-    async with session_factory() as session:
-        with pytest.raises(ParseError):
-            await parse_service.parse_document(session, csv_document.document_id)
-
-
 # ── HTTP route tests ─────────────────────────────────────────────────────────
 
 
@@ -673,18 +660,16 @@ async def test_transactions_list_rows(
     assert any("DIRECT DEPOSIT" in d for d in descriptions)
 
 
-async def test_parse_route_blocked_for_non_open_period(
+async def test_parse_route_blocked_for_closed_period(
     client: AsyncClient, csv_document, open_period, session_factory
 ):
     async with session_factory() as session:
-        await period_service.update_status(
-            session, open_period.period_id, "pending_review"
-        )
+        await period_service.close_period(session, open_period.period_id)
     response = await client.post(
         f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
     )
     assert response.status_code == 400
-    assert "open" in response.json()["detail"].lower()
+    assert "closed" in response.json()["detail"].lower()
 
 
 # ── mortgage statement tests ──────────────────────────────────────────────────

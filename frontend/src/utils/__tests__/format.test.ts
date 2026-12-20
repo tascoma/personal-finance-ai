@@ -33,7 +33,7 @@ describe('fmtMoney', () => {
 
 describe('fmtStatus', () => {
   it('replaces underscores with spaces and title-cases each word', () => {
-    expect(fmtStatus('pending_review')).toBe('Pending Review')
+    expect(fmtStatus('in_progress')).toBe('In Progress')
     expect(fmtStatus('open')).toBe('Open')
     expect(fmtStatus('in_progress')).toBe('In Progress')
   })

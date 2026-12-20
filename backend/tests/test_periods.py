@@ -40,31 +40,30 @@ async def test_create_period_duplicate_rejected(session_factory):
             await period_service.create_period(session, 2026, 1)
 
 
-async def test_status_transition_forward_and_close(session_factory):
+async def test_close_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
         pid = period.period_id
-
-        for target in ("pending_review", "pending_close", "closed"):
-            await period_service.update_status(session, pid, target)
+        await period_service.close_period(session, pid)
 
         refreshed = await session.get(Period, pid)
         assert refreshed.status == "closed"
         assert refreshed.closed_at is not None
 
 
-async def test_status_transition_illegal_skip(session_factory):
+async def test_close_already_closed_period_rejected(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await period_service.close_period(session, period.period_id)
         with pytest.raises(period_service.PeriodError):
-            await period_service.update_status(session, period.period_id, "closed")
+            await period_service.close_period(session, period.period_id)
 
 
 async def test_delete_any_status(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
         pid = period.period_id
-        await period_service.update_status(session, pid, "pending_review")
+        await period_service.close_period(session, pid)
         await period_service.delete_period(session, pid)
         remaining = await session.scalar(select(Period).where(Period.period_id == pid))
         assert remaining is None
@@ -165,19 +164,11 @@ async def test_delete_period_removes_all_children(session_factory):
         assert await session.scalar(select(func.count()).select_from(Reconciliation).where(Reconciliation.period_id == pid)) == 0
 
 
-async def test_next_status_progression():
-    assert period_service.next_status("open") == "pending_review"
-    assert period_service.next_status("pending_review") == "pending_close"
-    assert period_service.next_status("pending_close") == "closed"
-    assert period_service.next_status("closed") is None
-
-
 async def test_reopen_period_service(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
         pid = period.period_id
-        for target in ("pending_review", "pending_close", "closed"):
-            await period_service.update_status(session, pid, target)
+        await period_service.close_period(session, pid)
         reopened = await period_service.reopen_period(session, pid)
         assert reopened.status == "open"
         assert reopened.closed_at is None
@@ -232,30 +223,50 @@ async def test_period_detail_404(client: AsyncClient):
     assert response.status_code == 404
 
 
-async def test_advance_status_via_api(client: AsyncClient, session_factory):
+async def test_close_period_via_api(client: AsyncClient, session_factory):
     await client.post("/api/periods", json={"year": 2026, "month": 4})
-
     async with session_factory() as session:
         period = await session.scalar(select(Period))
 
-    response = await client.post(
-        f"/api/periods/{period.period_id}/status",
-        json={"new_status": "pending_review"},
-    )
+    response = await client.post(f"/api/periods/{period.period_id}/close")
     assert response.status_code == 200
-    assert response.json()["status"] == "pending_review"
+    assert response.json()["status"] == "closed"
+
+    again = await client.post(f"/api/periods/{period.period_id}/close")
+    assert again.status_code == 400
 
 
-async def test_advance_status_illegal_skip_returns_400(client: AsyncClient, session_factory):
+async def test_closed_period_refuses_edits(client: AsyncClient, session_factory):
+    """OpenPeriod guards: every edit route answers 400 on a closed period."""
     await client.post("/api/periods", json={"year": 2026, "month": 4})
     async with session_factory() as session:
         period = await session.scalar(select(Period))
+    pid = period.period_id
+    await client.post(f"/api/periods/{pid}/close")
 
-    response = await client.post(
-        f"/api/periods/{period.period_id}/status",
-        json={"new_status": "closed"},
-    )
-    assert response.status_code == 400
+    any_id = "00000000-0000-0000-0000-000000000000"
+    edits = [
+        ("post", f"/api/periods/{pid}/post"),
+        ("post", f"/api/periods/{pid}/classify"),
+        ("post", f"/api/periods/{pid}/orchestrate-parse/stream"),
+        ("post", f"/api/periods/{pid}/reconcile"),
+        ("post", f"/api/periods/{pid}/reconcile/post-closing"),
+        ("post", f"/api/periods/{pid}/reconcile/post-equity-rollup"),
+        ("post", f"/api/periods/{pid}/transactions/approve-all-staged"),
+        ("post", f"/api/periods/{pid}/transactions/clear-all"),
+        ("post", f"/api/periods/{pid}/transactions/{any_id}/approve"),
+        ("delete", f"/api/periods/{pid}/transactions/{any_id}"),
+        ("delete", f"/api/periods/{pid}/journal/entries/{any_id}"),
+        ("delete", f"/api/periods/{pid}/documents/{any_id}"),
+        ("post", f"/api/periods/{pid}/documents/{any_id}/unpost"),
+    ]
+    for method, url in edits:
+        response = await client.request(method, url)
+        assert response.status_code == 400, url
+        assert "closed" in response.json()["detail"].lower(), url
+
+    # Reading still works.
+    assert (await client.get(f"/api/periods/{pid}/journal")).status_code == 200
 
 
 async def test_delete_period_removes_stored_files(session_factory, store):
@@ -306,8 +317,7 @@ async def test_reopen_period_via_api(client: AsyncClient, session_factory):
         period = await session.scalar(select(Period))
     pid = period.period_id
 
-    for target in ("pending_review", "pending_close", "closed"):
-        await client.post(f"/api/periods/{pid}/status", json={"new_status": target})
+    await client.post(f"/api/periods/{pid}/close")
 
     response = await client.post(f"/api/periods/{pid}/reopen")
     assert response.status_code == 200

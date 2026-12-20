@@ -2,8 +2,6 @@ interface Props { status: string }
 
 const MAP: Record<string, { cls: string; label: string }> = {
   open:           { cls: 'badge--green',  label: 'Open' },
-  pending_review: { cls: 'badge--amber',  label: 'Review' },
-  pending_close:  { cls: 'badge--accent', label: 'Pending Close' },
   closed:         { cls: 'badge--ghost',  label: 'Closed' },
   parsed:         { cls: 'badge--green',  label: 'Parsed' },
   complete:       { cls: 'badge--green',  label: 'Parsed' },

@@ -85,8 +85,6 @@ async def save_upload(
     period = await db.get(Period, period_id)
     if period is None:
         raise DocumentError("Period not found")
-    if period.status != "open":
-        raise DocumentError("Documents can only be uploaded to an open period")
 
     # Read in chunks and stop the moment the size limit is exceeded, so a large upload
     # is never fully buffered before being rejected.

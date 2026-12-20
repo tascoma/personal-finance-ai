@@ -40,9 +40,6 @@ async def add_manual_transactions(
     db: AsyncSession, period: Period, body: ManualTransactionBatch
 ) -> list[RawTransaction]:
     period_id = period.period_id
-    if period.status not in ("open", "pending_close"):
-        raise TransactionError("Period is not open for new transactions")
-
     manual_doc = await document_service.get_or_create_manual_document(db, period_id)
     created: list[RawTransaction] = []
 

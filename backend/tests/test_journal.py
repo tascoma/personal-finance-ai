@@ -58,10 +58,6 @@ async def open_period(session_factory):
 async def journal_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
-    async with session_factory() as session:
-        await period_service.update_status(session, period.period_id, "pending_review")
-    async with session_factory() as session:
-        period = await period_service.update_status(session, period.period_id, "pending_close")
     return period
 
 
@@ -350,11 +346,12 @@ async def test_post_route_creates_entries(client, journal_period, session_factor
     assert len(entries) == 1
 
 
-async def test_post_route_blocked_outside_journal_phase(client, open_period):
-    """POST /post is blocked when period is not pending_close."""
+async def test_post_route_blocked_on_closed_period(client, open_period, session_factory):
+    async with session_factory() as session:
+        await period_service.close_period(session, open_period.period_id)
     response = await client.post(f"/api/periods/{open_period.period_id}/post")
     assert response.status_code == 400
-    assert "journal phase" in response.json()["detail"].lower()
+    assert "closed" in response.json()["detail"].lower()
 
 
 async def test_journal_page_shows_posted_entries(client, journal_period, session_factory):

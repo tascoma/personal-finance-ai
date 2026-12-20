@@ -4,8 +4,8 @@ import StatusBadge from '../StatusBadge'
 
 describe('StatusBadge', () => {
   it('renders the human-readable label for a known status', () => {
-    render(<StatusBadge status="pending_review" />)
-    expect(screen.getByText('Review')).toBeInTheDocument()
+    render(<StatusBadge status="staged" />)
+    expect(screen.getByText('Staged')).toBeInTheDocument()
   })
 
   it('applies the correct variant class for open status', () => {

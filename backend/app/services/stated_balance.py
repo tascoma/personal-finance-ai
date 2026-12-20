@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 class BalanceError(Exception):
-    """Raised for invalid balance operations (closed periods, missing rows)."""
+    """Raised for invalid balance operations (missing rows)."""
 
 
 async def upsert_balance(
@@ -35,8 +35,6 @@ async def upsert_balance(
     period = await db.get(Period, period_id)
     if period is None:
         raise BalanceError("Period not found")
-    if period.status == "closed":
-        raise BalanceError("Balances cannot be changed on a closed period")
 
     row = await db.scalar(
         select(StatedBalance).where(
@@ -74,8 +72,6 @@ async def upsert_balances_batch(
     period = await db.get(Period, period_id)
     if period is None:
         raise BalanceError("Period not found")
-    if period.status == "closed":
-        raise BalanceError("Balances cannot be changed on a closed period")
 
     codes = list(balances.keys())
     existing_rows = (await db.scalars(

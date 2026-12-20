@@ -1,16 +1,13 @@
 """Period service — month-based accounting periods.
 
 Periods are the root workflow entity. Each period represents one calendar month
-and progresses through a linear status lifecycle:
-
-    open → pending_review → pending_close → closed
-
-A closed period can also be reopened (closed → open), resetting closed_at.
+and is either `open` or `closed`. Where an open month is in its close is worked
+out from its data, not stored. A closed period can't be changed until it's
+reopened (closed → open), which resets closed_at.
 
 Business rules:
 - period_start is the first day of the month; period_end is the last day.
 - Only one period may exist per month (enforced by unique index on period_start).
-- Forward transitions are one step at a time along the lifecycle.
 - A period can be deleted at any status; all child records are removed first.
 """
 
@@ -40,31 +37,6 @@ from app.services import stated_balance as stated_balance_service
 from app.services.document import remove_files
 
 logger = logging.getLogger(__name__)
-
-_STATUS_ORDER: tuple[str, ...] = ("open", "pending_review", "pending_close", "closed")
-
-
-def next_status(current: str) -> str | None:
-    """Return the next status in the lifecycle, or None if already at the end."""
-    try:
-        idx = _STATUS_ORDER.index(current)
-    except ValueError:
-        return None
-    if idx + 1 >= len(_STATUS_ORDER):
-        return None
-    return _STATUS_ORDER[idx + 1]
-
-
-def prev_status(current: str) -> str | None:
-    """Return the previous status in the lifecycle, or None if already at the start."""
-    try:
-        idx = _STATUS_ORDER.index(current)
-    except ValueError:
-        return None
-    if idx == 0:
-        return None
-    return _STATUS_ORDER[idx - 1]
-
 
 class PeriodError(Exception):
     """Raised for invalid period operations (bad input, conflicts, illegal transitions)."""
@@ -107,7 +79,7 @@ async def get_period(db: AsyncSession, period_id: uuid.UUID) -> Period | None:
 
 
 async def get_current_open_period(db: AsyncSession) -> Period | None:
-    """Most recent in-progress period (any non-closed status)."""
+    """Most recent open period."""
     return await db.scalar(
         select(Period)
         .where(Period.status != "closed")
@@ -116,49 +88,17 @@ async def get_current_open_period(db: AsyncSession) -> Period | None:
     )
 
 
-async def update_status(
-    db: AsyncSession, period_id: uuid.UUID, new_status: str
-) -> Period:
+async def close_period(db: AsyncSession, period_id: uuid.UUID) -> Period:
     period = await db.get(Period, period_id)
     if period is None:
         raise PeriodError("Period not found")
-
-    try:
-        current_idx = _STATUS_ORDER.index(period.status)
-        target_idx = _STATUS_ORDER.index(new_status)
-    except ValueError as exc:
-        raise PeriodError(f"Unknown status: {exc}") from exc
-
-    # Forward-only transitions, one step at a time. This keeps the close workflow
-    # honest — you can't skip from 'open' straight to 'closed' and bypass review.
-    if target_idx != current_idx + 1:
-        raise PeriodError(
-            f"Illegal transition {period.status} → {new_status}"
-        )
-
-    period.status = new_status
-    if new_status == "closed":
-        period.closed_at = datetime.now(UTC).replace(tzinfo=None)
+    if period.status == "closed":
+        raise PeriodError("Period is already closed")
+    period.status = "closed"
+    period.closed_at = datetime.now(UTC).replace(tzinfo=None)
     await db.commit()
     await db.refresh(period)
-    logger.info("Period %s → %s", period.period_id, new_status)
-    return period
-
-
-async def step_back(db: AsyncSession, period_id: uuid.UUID) -> Period:
-    """Move the period one step backward in the lifecycle."""
-    period = await db.get(Period, period_id)
-    if period is None:
-        raise PeriodError("Period not found")
-    previous = prev_status(period.status)
-    if previous is None:
-        raise PeriodError(f"Period is already at the earliest status ({period.status})")
-    period.status = previous
-    if previous != "closed":
-        period.closed_at = None
-    await db.commit()
-    await db.refresh(period)
-    logger.info("Period %s stepped back to %s", period.period_id, previous)
+    logger.info("Closed period %s", period.period_id)
     return period
 
 
@@ -262,8 +202,6 @@ async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailRes
         stated_balances=stated_balances,
         has_pending_documents=any(d.parse_status == "pending" for d in documents),
         posted_doc_ids=posted_doc_ids,
-        next_status=next_status(period.status),
-        prev_status=prev_status(period.status),
     )
 
 

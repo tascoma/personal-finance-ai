@@ -2,12 +2,10 @@ import { useState } from 'react'
 import { useParams } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchReconcilePage, runReconciliation, analyzeReconciliation, postUnrealizedGl, postClosingEntries, postEquityRollup } from '../api/reconciliation'
-import { updatePeriodStatus } from '../api/periods'
+import { closePeriod } from '../api/periods'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
-import PeriodStepper from '../components/PeriodStepper'
-import WorkflowHint from '../components/WorkflowHint'
 import Banner from '../components/Banner'
 import SvgIcon from '../components/SvgIcon'
 import { useConfirm } from '../hooks/useConfirm'
@@ -68,7 +66,7 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
   const postUnrealized = useMutation({ mutationFn: (code: number) => postUnrealizedGl(periodId!, code), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
   const postClosing = useMutation({ mutationFn: () => postClosingEntries(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
   const postEquity = useMutation({ mutationFn: () => postEquityRollup(periodId!), onSuccess: (d) => qc.setQueryData(['reconcile', periodId], d), onError: (e: Error) => setError(e.message) })
-  const advanceStatus = useMutation({ mutationFn: (s: string) => updatePeriodStatus(periodId!, s), onSuccess: () => invalidate(), onError: (e: Error) => setError(e.message) })
+  const close = useMutation({ mutationFn: () => closePeriod(periodId!), onSuccess: () => invalidate(), onError: (e: Error) => setError(e.message) })
 
   if (isLoading || !data) {
     if (embedded) return <p className="muted">Loading…</p>
@@ -76,8 +74,8 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
   }
 
   const { period, details, ran, has_gaps, has_non_investment_gaps, analysis, temp_preview, equity_preview } = data
-  const canEdit = period.status === 'pending_close' || period.status === 'closed'
-  const canClose = period.status === 'pending_close'
+  const canEdit = period.status === 'open'
+  const canClose = period.status === 'open'
 
   const content = (
     <>
@@ -264,10 +262,10 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
           <div className="card-bd">
             <button
               className={`btn ${has_gaps ? 'btn-secondary' : 'btn-primary'}`}
-              disabled={advanceStatus.isPending}
-              onClick={() => ask({ title: 'Close this period?', message: 'This locks all journal entries for the period.', confirmLabel: 'Close period', onConfirm: () => advanceStatus.mutate('closed') })}
+              disabled={close.isPending}
+              onClick={() => ask({ title: 'Close this period?', message: 'This locks all journal entries for the period.', confirmLabel: 'Close period', onConfirm: () => close.mutate() })}
             >
-              {advanceStatus.isPending ? 'Closing…' : 'Post & close period'}
+              {close.isPending ? 'Closing…' : 'Post & close period'}
               <SvgIcon name="check" size={14} />
             </button>
             {has_gaps && <p className="muted mt-2" style={{ fontSize: 12 }}>You may close with gaps — they will remain in the ledger.</p>}
@@ -318,8 +316,6 @@ export default function ReconcilePage({ embedded, periodId: propPeriodId }: Prop
             ) : undefined
           }
         />
-        <PeriodStepper period={period} />
-        <WorkflowHint period={period} page="reconcile" />
         <div className="mt-4">{content}</div>
       </div>
       {confirmDialog}

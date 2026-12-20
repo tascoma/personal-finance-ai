@@ -157,8 +157,7 @@ async def run_reconciliation(
     """Compute and persist Reconciliation rows for the given period.
 
     Idempotent: deletes any existing rows for this period before inserting.
-    Raises ReconciliationError if the period is not in pending_close status
-    or if no stated balances exist.
+    Raises ReconciliationError if no stated balances exist.
 
     Returns (rows, balances). Callers that need to render a reconciliation
     page can reuse `balances` to avoid recomputing it from scratch.
@@ -166,10 +165,6 @@ async def run_reconciliation(
     period = await db.get(Period, period_id)
     if period is None:
         raise ReconciliationError(f"Period {period_id} not found")
-    if period.status not in ("pending_close", "closed"):
-        raise ReconciliationError(
-            f"Period must be in pending_close or closed status (current: {period.status})"
-        )
 
     balances = await compute_account_balances(db, period)
     if not balances:
@@ -394,17 +389,13 @@ async def post_closing_entries(
     Debits each credit-normal income account (and credits debit-normal contra-income),
     credits each expense account, and offsets the net to account 300103
     (Current Period Net Income). Raises ReconciliationError if:
-    - period not found or not in pending_close
+    - period not found
     - closing entries already exist for this period
     - no income/expense activity to close
     """
     period = await db.get(Period, period_id)
     if period is None:
         raise ReconciliationError(f"Period {period_id} not found")
-    if period.status not in ("pending_close", "closed"):
-        raise ReconciliationError(
-            f"Period must be in pending_close or closed status (current: {period.status})"
-        )
 
     existing_closing = await db.scalar(
         select(JournalEntry)
@@ -542,16 +533,12 @@ async def post_equity_rollup(
 
     For profit: Debit 300103, Credit 300102.
     For loss:   Debit 300102, Credit 300103.
-    Raises ReconciliationError if period is not pending_close, rollup is already
-    posted, or 300103 has no current-period balance to roll over.
+    Raises ReconciliationError if the rollup is already posted or 300103 has no
+    current-period balance to roll over.
     """
     period = await db.get(Period, period_id)
     if period is None:
         raise ReconciliationError(f"Period {period_id} not found")
-    if period.status not in ("pending_close", "closed"):
-        raise ReconciliationError(
-            f"Period must be in pending_close or closed status (current: {period.status})"
-        )
 
     existing_rollup = await db.scalar(
         select(JournalEntry)

@@ -54,10 +54,6 @@ async def open_period(session_factory):
 async def journal_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
-    async with session_factory() as session:
-        await period_service.update_status(session, period.period_id, "pending_review")
-    async with session_factory() as session:
-        period = await period_service.update_status(session, period.period_id, "pending_close")
     return period
 
 

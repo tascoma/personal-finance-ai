@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react'
 import { useParams, Link } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchPeriodDetail, updatePeriodStatus, saveBalances } from '../api/periods'
+import { fetchPeriodDetail, closePeriod as closePeriodApi, saveBalances } from '../api/periods'
 import { orchestrateParseStream } from '../api/periods'
 import { fetchJournalPage, classifyTransactions, postTransactions, createManualJournalEntry } from '../api/journal'
 import type { OrchestrationEvent, ManualJournalEntryCreate } from '../types'
@@ -140,16 +140,7 @@ export default function CloseWizardPage() {
     onError: (e: Error) => toast.error(`Could not approve transactions: ${e.message}`),
   })
   const postTxns = useMutation({
-    mutationFn: async () => {
-      const status = periodData?.period.status
-      if (status === 'open') {
-        await updatePeriodStatus(periodId!, 'pending_review')
-        await updatePeriodStatus(periodId!, 'pending_close')
-      } else if (status === 'pending_review') {
-        await updatePeriodStatus(periodId!, 'pending_close')
-      }
-      return postTransactions(periodId!)
-    },
+    mutationFn: () => postTransactions(periodId!),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['journal', periodId] })
       qc.invalidateQueries({ queryKey: ['period', periodId] })
@@ -255,7 +246,7 @@ export default function CloseWizardPage() {
     onError: (e: Error) => toast.error(`Could not post closing entries: ${e.message}`),
   })
   const closePeriod = useMutation({
-    mutationFn: () => updatePeriodStatus(periodId!, 'closed'),
+    mutationFn: () => closePeriodApi(periodId!),
     onSuccess: () => { invalidatePeriod(); setCompleted((c) => ({ ...c, 5: true })); toast.success('Period closed') },
     onError: (e: Error) => toast.error(`Could not close the period: ${e.message}`),
   })

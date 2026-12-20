@@ -27,7 +27,7 @@ export interface OrchestrationEvent {
 
 // ── Core domain types ──────────────────────────────────────────────
 
-export type PeriodStatus = 'open' | 'pending_review' | 'pending_close' | 'closed'
+export type PeriodStatus = 'open' | 'closed'
 
 export interface Account {
   account_code: number
@@ -277,8 +277,6 @@ export interface PeriodDetailResponse {
   stated_balances: Record<number, string>
   has_pending_documents: boolean
   posted_doc_ids: string[]
-  next_status: string | null
-  prev_status: string | null
 }
 
 // ── Ledger ─────────────────────────────────────────────────────────
@@ -368,8 +366,6 @@ export interface JournalPageResponse {
   has_unclassified: boolean
   documents: Document[]
   docs_missing_source: Document[]
-  next_status: string | null
-  prev_status: string | null
 }
 
 // ── Reconciliation ─────────────────────────────────────────────────

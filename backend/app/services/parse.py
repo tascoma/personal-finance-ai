@@ -146,12 +146,6 @@ async def parse_document(
     if document is None:
         raise ParseError("Document not found")
 
-    period = await db.get(Period, document.period_id)
-    if period is None:
-        raise ParseError("Period not found")
-    if period.status not in ("open", "pending_close"):
-        raise ParseError("Documents can only be parsed in an open or pending-close period")
-
     document.parse_status = "in_progress"
     await db.flush()
 

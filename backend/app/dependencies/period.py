@@ -16,5 +16,14 @@ async def existing_period(period_id: uuid.UUID, db: DbSession) -> Period:
     return period
 
 
+async def open_period(period: Annotated[Period, Depends(existing_period)]) -> Period:
+    """The period, refused with a 400 if it's closed: a closed period can't be changed."""
+    if period.status == "closed":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Period is closed; reopen it to make changes")
+    return period
+
+
 # Use in a route as: async def handler(period: ExistingPeriod): ...
 ExistingPeriod = Annotated[Period, Depends(existing_period)]
+# For routes that change a period's data: async def handler(period: OpenPeriod): ...
+OpenPeriod = Annotated[Period, Depends(open_period)]

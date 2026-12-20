@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.schemas.account import AccountRead
 from app.schemas.document import DocumentRead
 from app.schemas.journal import JournalEntryRead, JournalLineRead
-from app.schemas.period import PeriodRead, PeriodStatus
+from app.schemas.period import PeriodRead
 from app.schemas.raw_transaction import RawTransactionRead
 from app.schemas.reconciliation import (
     EquityRollupPreview,
@@ -158,8 +158,6 @@ class PeriodDetailResponse(BaseModel):
     stated_balances: dict[int, str]
     has_pending_documents: bool
     posted_doc_ids: list[str]
-    next_status: str | None
-    prev_status: str | None
 
 
 # ── Ledger ────────────────────────────────────────────────────────────────────
@@ -256,8 +254,6 @@ class JournalPageResponse(BaseModel):
     has_unclassified: bool
     documents: list[DocumentRead]
     docs_missing_source: list[DocumentRead]
-    next_status: str | None
-    prev_status: str | None
 
 
 # ── Reconciliation page ───────────────────────────────────────────────────────
@@ -326,10 +322,6 @@ class OperationResult(BaseModel):
 
 class CountResult(BaseModel):
     count: int
-
-
-class StatusUpdateRequest(BaseModel):
-    new_status: PeriodStatus
 
 
 class SourceAccountRequest(BaseModel):
