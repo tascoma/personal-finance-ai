@@ -7,7 +7,6 @@ struct RootView: View {
 
     enum Phase: Equatable {
         case biometric          // Showing BiometricGateView (only if biometric enabled)
-        case bootstrapping      // Trying cookie refresh + /auth/me
         case ready              // MainTabView or LoginView, depending on auth
     }
 
@@ -16,27 +15,24 @@ struct RootView: View {
             switch phase {
             case .biometric:
                 if env.biometric.isEnabled {
-                    BiometricGateView {
-                        Task { await beginBootstrap() }
-                    }
+                    BiometricGateView { phase = .ready }
                 } else {
                     // Skip the gate entirely if biometric isn't opted in.
                     BootstrappingView()
-                        .task { await beginBootstrap() }
+                        .task { phase = .ready }
                 }
-            case .bootstrapping:
-                BootstrappingView()
             case .ready:
-                if env.auth.isAuthenticated {
+                // AuthModel restores the stored Supabase session at launch.
+                switch env.auth.state {
+                case .loading:
+                    BootstrappingView()
+                case .signedOut:
+                    LoginView(auth: env.auth)
+                case .signedIn:
                     MainTabView()
-                } else {
-                    LoginView(api: env.api, auth: env.auth)
                 }
             }
         }
-        // Bootstrap is driven by the phase views: when biometric is disabled the
-        // .biometric phase's .task fires it immediately, otherwise it waits for
-        // unlock. Nothing to do on appear.
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background, .inactive:
@@ -51,19 +47,6 @@ struct RootView: View {
                 break
             }
         }
-    }
-
-    private func beginBootstrap() async {
-        phase = .bootstrapping
-        do {
-            let token = try await env.refresher.refresh(baseURL: env.baseURL, session: env.session)
-            env.auth.accessToken = token
-            let user = try await env.api.perform(.me, as: User.self)
-            env.auth.currentUser = user
-        } catch {
-            env.auth.clear()
-        }
-        phase = .ready
     }
 }
 

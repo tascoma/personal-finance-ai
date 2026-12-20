@@ -2,7 +2,7 @@
 
 Native SwiftUI companion app for the [personal-finance-ai](../) backend. Lives in the monorepo so backend and iOS changes can land atomically.
 
-Min target: **iOS 17**. No SPM runtime dependencies — URLSession + SwiftUI Charts only.
+Min target: **iOS 17**. One SPM dependency: the `Auth` product of [supabase-swift](https://github.com/supabase/supabase-swift), for sign-in only. Data goes through URLSession to our own `/api`.
 
 ## Bootstrap
 
@@ -17,11 +17,11 @@ open PersonalFinanceAI.xcodeproj
 
 In Xcode, pick a scheme from the toolbar:
 
-| Scheme  | Backend                                                  |
-| ------- | -------------------------------------------------------- |
-| Debug   | `http://127.0.0.1:8000` (run the backend locally)        |
-| Staging | `https://personal-finance-ai-backend-stage.onrender.com`     |
-| Release | `https://personal-finance-ai-backend-prod.onrender.com`       |
+| Configuration | Backend                                                  | Supabase Auth |
+| ------------- | -------------------------------------------------------- | ------------- |
+| Debug         | `http://127.0.0.1:8000` (run the backend locally)        | staging project |
+| Staging       | `https://personal-finance-ai-backend-stage.onrender.com` | staging project |
+| Release       | `https://personal-finance-ai-backend-prod.onrender.com`  | prod project |
 
 Set your Apple developer team in Xcode → target → Signing & Capabilities. The xcconfig leaves `DEVELOPMENT_TEAM` blank so this file stays portable.
 
@@ -31,8 +31,8 @@ Set your Apple developer team in Xcode → target → Signing & Capabilities. Th
 App/          @main entry, root view, environment wiring
 Config/       xcconfig per build configuration
 Core/
-  Networking/ APIClient, TokenRefresher actor, Endpoint, JSON coding (Decimal-as-string)
-  Auth/       AuthStore (@Observable, @MainActor)
+  Networking/ APIClient, Endpoint, JSON coding (Decimal-as-string)
+  Auth/       AuthModel (Supabase sign-in), Face ID lock, push, Keychain
   Models/     Swift mirrors of backend Pydantic schemas
 Features/
   Login/      Email+password sign-in
@@ -53,10 +53,10 @@ See [`../.claude/plans/plan-a-feature-for-sequential-gizmo.md`](../) for the ful
 
 ## Auth model
 
-- Login `POST /auth/login` returns `access_token` in JSON; the **refresh token is set as an HttpOnly cookie** scoped to `/api/v1/auth` (30-day TTL).
-- `URLSession`'s `HTTPCookieStorage.shared` persists that cookie across app launches.
-- On launch, `RootView.bootstrap` calls `POST /auth/refresh` (cookie carries automatically). If it succeeds, the user is signed in without a password prompt.
-- `APIClient.perform()` automatically retries once on 401 after refreshing. Concurrent 401s coalesce through `TokenRefresher` (an actor) so only one `/refresh` ever runs at a time.
+- Sign-in is Supabase Auth (`signInWithPassword`) against the project in the configuration's xcconfig (`SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`; both public).
+- The Supabase SDK stores the session in the Keychain and refreshes it. `AuthModel` follows its auth events, so a restored session skips the login screen.
+- `APIClient` sends the current access token to `/api/...`. A 401 signs out locally, which returns the app to the login screen.
+- Face ID app lock sits in front of all of this and is unchanged.
 
 ## Monetary precision
 

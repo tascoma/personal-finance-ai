@@ -6,8 +6,8 @@ struct LoginView: View {
 
     private enum Field { case email, password }
 
-    init(api: APIClient, auth: AuthStore) {
-        _vm = State(initialValue: LoginViewModel(api: api, auth: auth))
+    init(auth: AuthModel) {
+        _vm = State(initialValue: LoginViewModel(auth: auth))
     }
 
     var body: some View {
