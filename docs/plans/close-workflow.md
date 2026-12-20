@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** planned. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** backlog (2026-12-20). Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
