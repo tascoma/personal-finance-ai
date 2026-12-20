@@ -71,5 +71,5 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Release staging, then prod with a new iOS build (2026-12-19)
 
 **Not planned yet**
-- [ ] Frontend toolchain: Vite 8, Vitest 5, oxlint in place of ESLint (in a local stash)
+- [x] Frontend toolchain: Vite 8, Vitest 5, oxlint in place of ESLint
 - [ ] Decide whether `PII_IDENTITY_TERMS` and APNs stay
