@@ -158,6 +158,10 @@ async def parse_document(
     )
 
     if document.document_type == "opening_balances":
+        # A reparse replaces the earlier opening entry rather than adding a second one.
+        earlier = select(JournalEntry.entry_id).where(JournalEntry.source_document_id == document_id)
+        await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(earlier)))
+        await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == document_id))
         try:
             line_count = await _post_opening_balances(db, document)
         except ParseError:

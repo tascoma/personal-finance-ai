@@ -4,7 +4,7 @@ Given a digest (filename, file extension, and a small content peek) for each
 pending document in a period, plus the chart of accounts, returns each
 document's resolved type and, where it can tell, its source account.
 
-The agent only decides; `app.services.orchestrate` builds the prompt, runs the
+The agent only decides; `app.workflows.close` builds the prompt, runs the
 extractors the plan names, and decides in code whether the classifier runs.
 """
 import uuid

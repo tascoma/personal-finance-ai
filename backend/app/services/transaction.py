@@ -2,10 +2,11 @@
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import date as date_type
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -19,6 +20,40 @@ logger = logging.getLogger(__name__)
 
 class TransactionError(Exception):
     """Raised for invalid transaction operations (bad input, closed period, unknown account)."""
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionCounts:
+    staged: int = 0
+    approved: int = 0
+    rejected: int = 0
+    posted: int = 0
+    # Staged, not duplicates, and not yet given an account by the classifier.
+    unclassified: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.staged + self.approved + self.rejected + self.posted
+
+
+async def count_by_status(db: AsyncSession, period_id: uuid.UUID) -> TransactionCounts:
+    """The period's transaction counts, in one query."""
+    unclassified = func.count().filter(
+        and_(
+            RawTransaction.status == "staged",
+            RawTransaction.classifier_confidence == Decimal("0"),
+            RawTransaction.is_duplicate.is_(False),
+        )
+    )
+    rows = (
+        await db.execute(
+            select(RawTransaction.status, func.count(), unclassified)
+            .where(RawTransaction.period_id == period_id)
+            .group_by(RawTransaction.status)
+        )
+    ).all()
+    by_status = {status: count for status, count, _ in rows}
+    return TransactionCounts(**by_status, unclassified=sum(u for _, _, u in rows))
 
 
 async def list_transactions(

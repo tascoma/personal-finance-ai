@@ -1,7 +1,8 @@
 import { useState, useRef, useCallback } from 'react'
 import { useParams, Link, useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchPeriodDetail, reopenPeriod, deletePeriod, orchestrateParseStream, saveBalances } from '../api/periods'
+import { fetchPeriodDetail, reopenPeriod, deletePeriod, saveBalances } from '../api/periods'
+import { ingestStream } from '../api/close'
 import { deleteDocument, parseDocument, unpostDocument, setDocumentSourceAccount, uploadDocument } from '../api/documents'
 import { addManualTransactions, clearAllTransactions } from '../api/transactions'
 import Layout from '../components/Layout'
@@ -154,7 +155,7 @@ export default function PeriodDetailPage() {
   const parseAll = useMutation({
     mutationFn: async (): Promise<ParseSummary> => {
       let summary: ParseSummary = { parsed: 0, failed: 0, needs_review: 0 }
-      for await (const ev of orchestrateParseStream(periodId!)) {
+      for await (const ev of ingestStream(periodId!)) {
         if (ev.event === 'error') throw new Error(ev.message ?? 'Parsing failed')
         if (ev.event === 'complete') {
           summary = { parsed: ev.parsed ?? 0, failed: ev.failed ?? 0, needs_review: ev.needs_review ?? 0 }

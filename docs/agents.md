@@ -54,7 +54,7 @@ return result.output
   the route catches one narrow type and returns a generic 502. The parse path doesn't: it records each
   document's failure and carries on.
 - **Decisions code can make stay in code.** The router agent picks each document's type and account; the
-  orchestrate service decides from the type whether the classifier runs.
+  close workflow's ingest decides from the type whether the classifier runs.
 - **Keep the instructions short.** Say what the agent does, its limits and its safety rules. If a task has
   many steps, put them in a skill.
 

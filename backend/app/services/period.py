@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -34,6 +34,7 @@ from app.schemas.document import DocumentRead
 from app.schemas.period import PeriodRead
 from app.services import document as document_service
 from app.services import stated_balance as stated_balance_service
+from app.services import transaction as transaction_service
 
 logger = logging.getLogger(__name__)
 
@@ -156,32 +157,7 @@ async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailRes
     balances = await stated_balance_service.list_balances(db, period_id)
     stated_balances = {row.account_code: str(row.stated_balance) for row in balances}
 
-    txn_count = await db.scalar(
-        select(func.count()).select_from(RawTransaction).where(RawTransaction.period_id == period_id)
-    ) or 0
-    staged_count = await db.scalar(
-        select(func.count()).select_from(RawTransaction).where(
-            RawTransaction.period_id == period_id, RawTransaction.status == "staged"
-        )
-    ) or 0
-    approved_count = await db.scalar(
-        select(func.count()).select_from(RawTransaction).where(
-            RawTransaction.period_id == period_id, RawTransaction.status == "approved"
-        )
-    ) or 0
-    posted_count = await db.scalar(
-        select(func.count()).select_from(RawTransaction).where(
-            RawTransaction.period_id == period_id, RawTransaction.status == "posted"
-        )
-    ) or 0
-    unclassified_count = await db.scalar(
-        select(func.count()).select_from(RawTransaction).where(
-            RawTransaction.period_id == period_id,
-            RawTransaction.status == "staged",
-            RawTransaction.classifier_confidence == Decimal("0"),
-            RawTransaction.is_duplicate.is_(False),
-        )
-    ) or 0
+    counts = await transaction_service.count_by_status(db, period_id)
     posted_doc_ids_result = await db.scalars(
         select(RawTransaction.document_id).where(
             RawTransaction.period_id == period_id,
@@ -192,11 +168,11 @@ async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailRes
 
     return PeriodDetailResponse(
         period=PeriodRead.model_validate(period),
-        transaction_count=int(txn_count),
-        staged_count=int(staged_count),
-        approved_count=int(approved_count),
-        posted_count=int(posted_count),
-        unclassified_count=int(unclassified_count),
+        transaction_count=counts.total,
+        staged_count=counts.staged,
+        approved_count=counts.approved,
+        posted_count=counts.posted,
+        unclassified_count=counts.unclassified,
         documents=[DocumentRead.model_validate(d) for d in documents],
         accounts=[AccountRead.model_validate(a) for a in accounts],
         balance_accounts=[AccountRead.model_validate(a) for a in balance_accounts],

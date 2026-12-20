@@ -16,6 +16,7 @@ lists what each one still has to do.
 | `app/databases/` | The engine and `SessionLocal` | One engine per process. |
 | `app/dependencies/` | `Depends()` factories: `DbSession`, `CurrentUserId`, `Existing<Thing>` | Resolve request inputs; turn "missing" into a 404 before the handler runs. |
 | `app/routes/` | One `APIRouter` per resource | Thin: one service call, errors to HTTP, rows to schemas. |
+| `app/workflows/` | One file per multi-step workflow (`close.py`): its state, the order of its steps, their guards and commits | Everything specific to the workflow lives in its file; services hold only logic other code also uses. |
 | `app/services/` | All the logic: queries, writes, maths, running agents | Plain async functions taking `db` first. No FastAPI imports. |
 | `app/schemas/` | Pydantic request and response models | The HTTP contract. Never merged with `models/`. |
 | `app/models/` | SQLAlchemy ORM classes | Tables only. |
@@ -23,6 +24,8 @@ lists what each one still has to do.
 
 The flow of one request: middleware → route → dependencies (`DbSession`, `CurrentUserId`,
 `ExistingPeriod`) → one service function → ORM rows back → route validates them into a response schema.
+A workflow route calls the workflow instead (routes → workflows → services): `routes/close.py` calls one
+step of `workflows/close.py`, which commits, then returns `close.get_state`.
 
 ## `main.py`
 
@@ -276,7 +279,8 @@ async def create_account(db: AsyncSession, body: AccountCreate) -> Account:
 - **The service flushes, the caller commits.** A write ends with `await db.flush()` (and `db.refresh` when
   the caller needs server defaults), so services compose into one transaction. Only a background task that
   opens its own session (`apns.notify_user_background`) commits in a service. A failure raises and leaves
-  recording it to the caller: e.g. the parse route rolls back, calls `document.mark_parse_failed`, commits.
+  recording it to the caller: e.g. `close.ingest` undoes the document's savepoint, calls
+  `document.mark_parse_failed`, commits.
 - **Agents run here**: the service builds the prompt and calls `agent.run(prompt,
   model=get_model(AGENT_MODEL))`. See [agents.md](agents.md).
 - **Avoid import cycles** by keeping lookups that agent tools use in their own service module, apart from the

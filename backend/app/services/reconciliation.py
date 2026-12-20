@@ -3,8 +3,9 @@
 Deterministic Python math only — no LLM. Computes beginning balances from all
 prior-period journal lines, adds the current period's net change, and compares
 to user-stated ending balances. Investment accounts (brokerage, retirement,
-etc.) are flagged so the UI can offer a one-click Unrealized Market Gain/Loss
-adjusting entry rather than treating the gap as a bookkeeping error.
+etc.) are flagged: their gap is market movement, cleared with an Unrealized Market
+Gain/Loss adjusting entry (see `app.workflows.close.reconcile`) rather than treated
+as a bookkeeping error.
 """
 
 import logging
@@ -44,7 +45,7 @@ UNREALIZED_GL_ACCOUNT = 410103
 NET_INCOME_ACCOUNT = 300103
 NET_WORTH_ACCOUNT = 300102
 
-_INVESTMENT_SUBCATEGORIES = frozenset({
+INVESTMENT_SUBCATEGORIES = frozenset({
     "Investments",
     "Retirement & Tax-Advantaged Accounts",
 })
@@ -140,7 +141,7 @@ async def compute_account_balances(
             "account_name": acct.account_name,
             "normal_balance": nb,
             "sub_category": acct.sub_category,
-            "is_investment": acct.sub_category in _INVESTMENT_SUBCATEGORIES,
+            "is_investment": acct.sub_category in INVESTMENT_SUBCATEGORIES,
             "beginning_balance": beginning,
             "period_net_change": net_change,
             "computed_balance": computed,
@@ -220,15 +221,9 @@ async def post_unrealized_gl_targeted(
     acct = await db.get(Account, account_code)
     if acct is None:
         raise ReconciliationError(f"Account {account_code} not found")
-    if acct.sub_category not in _INVESTMENT_SUBCATEGORIES:
+    if acct.sub_category not in INVESTMENT_SUBCATEGORIES:
         raise ReconciliationError(
             f"Account {account_code} ({acct.sub_category!r}) is not an investment account"
-        )
-
-    gl_acct = await db.get(Account, UNREALIZED_GL_ACCOUNT)
-    if gl_acct is None:
-        raise ReconciliationError(
-            f"Unrealized G/L account {UNREALIZED_GL_ACCOUNT} not found in Chart of Accounts"
         )
 
     period = await db.get(Period, period_id)
@@ -247,9 +242,19 @@ async def post_unrealized_gl_targeted(
             "run reconciliation first"
         )
 
+    await post_unrealized_gl(db, period, recon_row)
+
+
+async def post_unrealized_gl(db: AsyncSession, period: Period, recon_row: Reconciliation) -> None:
+    """Post an unrealized G/L entry sized to close the row's gap exactly, and mark it reconciled."""
     gap = recon_row.gap
     if gap == _ZERO:
         raise ReconciliationError("Gap is zero; no adjusting entry needed")
+    if await db.get(Account, UNREALIZED_GL_ACCOUNT) is None:
+        raise ReconciliationError(
+            f"Unrealized G/L account {UNREALIZED_GL_ACCOUNT} not found in Chart of Accounts"
+        )
+    account_code = recon_row.account_code
 
     abs_gap = abs(gap)
     if gap > _ZERO:
@@ -262,7 +267,7 @@ async def post_unrealized_gl_targeted(
     eid = uuid.uuid4()
     db.add(JournalEntry(
         entry_id=eid,
-        period_id=period_id,
+        period_id=period.period_id,
         entry_date=period.period_end,
         description="Unrealized market gain/loss adjustment",
         source_type="adjusting",
@@ -280,7 +285,7 @@ async def post_unrealized_gl_targeted(
     await db.flush()
     logger.info(
         "Posted unrealized G/L entry for account %d, gap=%s, period=%s",
-        account_code, gap, period_id,
+        account_code, gap, period.period_id,
     )
 
 

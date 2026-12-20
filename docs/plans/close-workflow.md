@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4, the workflow, is next. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is next. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -197,7 +197,7 @@ Worth doing only if the close still feels slow once the steps are done:
 
 ## Steps
 
-Each step is one PR (0 is two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
+Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
 
 0. **Scrubbing.** Two PRs, detection first:
    - a. **Detection.** `scrub.for_llm` replacing the five wrappers, and `SCRUB_BEFORE_LLM` removed; `scripts/check_scrub.py` (calling `scrub.for_llm`); the labelled-name and name-above-address rules, and any rule the coverage check calls for. Tests: each rule has cases it must catch and look-alikes it must leave (merchants, account names, payroll labels, amounts). Ships when the coverage check is clean. It closes most of the prod gap without any configuration.
@@ -205,7 +205,14 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Until step 4, `POST /periods/{id}/close` sets `closed` (the client still posts closing entries and the rollup first) and a clean `POST /reconcile` sends the "ready to close" push. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller. Until step 4, `orchestrate.py` is the caller for ingest: it commits per document, each parse in a savepoint so a failure undoes only that document. Deletes return storage keys and the route removes the files after committing.
-4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`, which refuses a posted document. Post reports the rows it couldn't post; balances arrive carried forward; reconcile clears investment gaps itself and computes balances once; period counts in one query. Frontend: the unrealized G/L buttons go, and the balance form shows suggestions. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back. It replaces three stopgaps from steps 2–3: `POST /periods/{id}/close` (becomes `/close/finish`, which also posts the closing entries and rollup in the same transaction), the "ready to close" push in the `POST /reconcile` route (moves into `close.reconcile`), and orchestrate's own per-document commits and savepoints (move into `close.ingest`).
+4. **The workflow.** Two PRs, so ingest's speed can be measured against a run of the moved code:
+   - a. **The workflow (#69).** `workflows/close.py` (absorbing `services/orchestrate.py` unchanged; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`, which refuses a posted document. Post reports the rows it couldn't post; balances arrive carried forward; reconcile clears investment gaps itself and computes balances once; period counts in one query. Frontend: the unrealized G/L buttons go, and the balance form shows suggestions. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back. It replaces three stopgaps from steps 2–3: `POST /periods/{id}/close` (becomes `/close/finish`, which also posts the closing entries and rollup in the same transaction), the "ready to close" push in the `POST /reconcile` route (moves into `close.reconcile`), and orchestrate's own per-document commits and savepoints (move into `close.ingest`). Done in #69, with these choices:
+     - **Carry-forward leaves out memo and investment accounts.** On prod, last month's balance was right 39 of 39 times for non-memo accounts with no activity, and 0 of 10 for memo (RSU) accounts. Investment accounts only look inactive until reconcile posts their unrealized G/L.
+     - **Reconcile is done when the last run still matches the live balances.** Any change since, deletions included, means reconcile again, with no timestamps to keep.
+     - **`blocked_reason` is what the user must do or fix.** It's None when the step's own button finishes it (pending documents, an unrun reconciliation).
+     - **`finish` skips closing entries or a rollup already posted by hand**, for the Reconcile page's buttons until step 6.
+     - **`/documents/{id}/parse` goes through `close.reparse`.** Reparsing opening balances replaces the earlier entry (in `parse.parse_document`).
+   - b. **Ingest efficiency.** Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. First record a Logfire baseline of a month's ingest on 4a (wall time, model calls, storage reads), then compare.
 5. **Agents, tools and skills.** Each measured on staging before the next:
    - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change).
    - b. Classifier with the `history` toolset and the `classify-transaction` skill.
@@ -232,7 +239,8 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 - [x] 1. Dead code (#63, staging and prod 2026-12-20)
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
-- [ ] 4. The workflow
+- [ ] 4a. The workflow (#69, open)
+- [ ] 4b. Ingest efficiency
 - [ ] 5a. History match in code
 - [ ] 5b. Classifier with history tools and skill
 - [ ] 5c. Statement balances, `account_documents`, automatic analysis

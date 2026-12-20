@@ -271,11 +271,13 @@ async def test_close_period_via_api(client: AsyncClient, session_factory):
     async with session_factory() as session:
         period = await session.scalar(select(Period))
 
-    response = await client.post(f"/api/periods/{period.period_id}/close")
+    # An empty month has nothing in the way, so it closes straight away.
+    response = await client.post(f"/api/periods/{period.period_id}/close/finish")
     assert response.status_code == 200
-    assert response.json()["status"] == "closed"
+    assert response.json()["period"]["status"] == "closed"
+    assert response.json()["current_step"] == "close"
 
-    again = await client.post(f"/api/periods/{period.period_id}/close")
+    again = await client.post(f"/api/periods/{period.period_id}/close/finish")
     assert again.status_code == 400
 
 
@@ -285,13 +287,17 @@ async def test_closed_period_refuses_edits(client: AsyncClient, session_factory)
     async with session_factory() as session:
         period = await session.scalar(select(Period))
     pid = period.period_id
-    await client.post(f"/api/periods/{pid}/close")
+    await client.post(f"/api/periods/{pid}/close/finish")
 
     any_id = "00000000-0000-0000-0000-000000000000"
     edits = [
         ("post", f"/api/periods/{pid}/post"),
         ("post", f"/api/periods/{pid}/classify"),
-        ("post", f"/api/periods/{pid}/orchestrate-parse/stream"),
+        ("post", f"/api/periods/{pid}/close/ingest"),
+        ("post", f"/api/periods/{pid}/close/post"),
+        ("post", f"/api/periods/{pid}/close/balances"),
+        ("post", f"/api/periods/{pid}/close/reconcile"),
+        ("post", f"/api/periods/{pid}/close/finish"),
         ("post", f"/api/periods/{pid}/reconcile"),
         ("post", f"/api/periods/{pid}/reconcile/post-closing"),
         ("post", f"/api/periods/{pid}/reconcile/post-equity-rollup"),
@@ -364,7 +370,7 @@ async def test_reopen_period_via_api(client: AsyncClient, session_factory):
         period = await session.scalar(select(Period))
     pid = period.period_id
 
-    await client.post(f"/api/periods/{pid}/close")
+    await client.post(f"/api/periods/{pid}/close/finish")
 
     response = await client.post(f"/api/periods/{pid}/reopen")
     assert response.status_code == 200

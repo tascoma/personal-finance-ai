@@ -931,6 +931,22 @@ async def test_opening_balances_creates_balanced_journal_entry(
     assert total_debits == total_credits
 
 
+async def test_opening_balances_reparse_replaces_the_entry(
+    session_factory, opening_balances_document
+):
+    """Parsing opening balances twice leaves one entry, never a double count."""
+    for _ in range(2):
+        async with session_factory() as session:
+            await parse_service.parse_document(session, opening_balances_document.document_id)
+            await session.commit()
+
+    async with session_factory() as session:
+        entries = (await session.scalars(select(JournalEntry))).all()
+        lines = (await session.scalars(select(JournalLine))).all()
+    assert len(entries) == 1
+    assert len(lines) == 4
+
+
 async def test_opening_balances_rejects_wrong_sign(
     session_factory, open_period, store
 ):

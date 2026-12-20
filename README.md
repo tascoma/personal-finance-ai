@@ -237,7 +237,7 @@ The app uses a small set of focused Pydantic-AI agents (each = instructions + on
 
 ### How they work together
 
-The orchestrate service follows a **plan-then-execute** pattern. One LLM call decides routing for the entire batch; deterministic Python then invokes the existing extractors and classifier based on that plan. This keeps the LLM in charge of *delegation* while extraction itself stays in well-tested code paths.
+The close workflow's ingest step (`workflows/close.py`) follows a **plan-then-execute** pattern. One LLM call decides routing for the entire batch; deterministic Python then invokes the existing extractors and classifier based on that plan. This keeps the LLM in charge of *delegation* while extraction itself stays in well-tested code paths.
 
 Agents (LLM-backed) are drawn with the double-rectangle `[[ ]]` shape; everything else is deterministic Python.
 
@@ -246,7 +246,7 @@ flowchart TD
     User([User])
     Upload[Upload N documents<br/>multi-file picker]
     Click{{Click Parse}}
-    Route["POST /periods/:id/orchestrate-parse/stream"]
+    Route["POST /periods/:id/close/ingest"]
     Digest["Build per-document digest<br/>filename, declared type, content peek"]
     Orch[["Router Agent<br/>1 LLM call for whole batch"]]
     Plan["RoutingPlan<br/>resolved_type + source account per doc"]
@@ -282,7 +282,7 @@ flowchart TD
 
 Walk-through of one "Parse" click:
 
-1. **Digest build** — the orchestrate service reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the router.
+1. **Digest build** — ingest reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the router.
 2. **Single router call** — one LLM call with the batch of digests returns a `RoutingPlan` covering every document. The router is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
 3. **Type correction is persisted** — if the router's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
 4. **Per-document extraction** — the service calls the existing `parse_document` flow, which dispatches to the right extractor agent (or a deterministic CSV/XLSX mapper) based on the resolved type and file extension. A failure on one document does not abort the others.
