@@ -223,7 +223,7 @@ _NEXT_LABEL = r"[ \t]+[A-Z][A-Za-z]*(?:[ \t]+[A-Z][A-Za-z]*)*[ \t]*#?:"
 # A line that is nothing but a name.
 _NAME_LINE_RE = re.compile(rf"[ \t]*(?:{_CAPS_NAME}|{_TITLE_NAME}|{_GLUED_NAME})[ \t]*")
 # A name at the start of a line, followed by the next column's label
-# ("MICHAEL A SCOMA JR. Deposit Date: 11/19/2026").
+# ("JANE Q DOE JR. Deposit Date: 11/19/2026").
 _NAME_BEFORE_LABEL_RE = re.compile(
     rf"^([ \t]*)({_CAPS_NAME}|{_TITLE_NAME})(?={_NEXT_LABEL})"
 )
