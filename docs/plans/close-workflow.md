@@ -1,0 +1,173 @@
+# Close workflow
+
+**Status:** planned. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+
+## Goal
+
+Four outcomes:
+
+1. **A smoother close for the user.** One screen, the wizard, takes a month from uploaded documents to closed. Each step is one click and one API call; it finishes or changes nothing and says why. Reloading, or opening the month on another device, lands on the same step.
+2. **Simpler `services/`.** No dead code, one way to do each thing, and services that do one job and leave the commit to their caller.
+3. **`app/workflows/close.py`.** The backend owns the close: what step a month is on, what's blocking it, and the order of steps. The frontend shows what the backend reports.
+4. **Agents that save the user work.** Tools and skills where they cut review and typing: the classifier learns from what you've posted before, statements fill in the balances they print, and reconciliation explains gaps without being asked.
+
+## Where we are
+
+**Two interfaces for one close.** The wizard (`CloseWizardPage.tsx`, 999 lines) and the Period detail + Journal + Reconcile pages (621 + 515 + 328) both run the close. They call the same endpoints through separate code, each with its own status buttons. `PeriodStepper` and `WorkflowHint` explain where you are, on the Periods list, Period detail, Journal and Reconcile pages. Fixes have to be made twice.
+
+**A status that duplicates the data.** The lifecycle is `open → pending_review → pending_close → closed`, but:
+- `pending_review` enables nothing; it blocks parsing and manual transactions (`parse.py:150`, `transaction.py:44`).
+- Posting requires `pending_close` (`journal.py:614`), so the wizard sets the status twice before it can post (`CloseWizardPage.tsx:143-151`). A failure in between leaves the month half-moved.
+- iOS and the reports only check `closed` (`Period.swift` keeps `status` as a plain string).
+
+Where a month really is lives in the data already: pending documents, staged / approved / posted transactions, stated balances, the reconciliation run, closing entries.
+
+**Steps that aren't atomic.** Closing is three calls from the browser (`CloseWizardPage.tsx:251-258`: closing entries, equity rollup, then status `closed`), and each service commits on its own. There are 40 `db.commit()` calls across 12 service files.
+
+**Duplicated or dead paths in `services/`.**
+- Four ways to parse: `/documents/{id}/parse`, `/periods/{id}/parse` (no caller; `parseAllDocuments` in `api/periods.ts` is never used), `/orchestrate-parse` (Period detail page) and `/orchestrate-parse/stream` (wizard).
+- "Parse, then classify if it's a bank or card statement" is written twice (`orchestrate.py`, `document.parse_and_classify`), and the wizard's Classify step can run it a third time through `/classify`.
+- The `review_queue` table is never written by the app, only deleted from in five places (and seeded in two tests). It's empty on prod. Reconciliation status `adjusted` is never set (only `StatusBadge` knows it). `parse.parse_period` and `period.parse_all_documents` serve only the uncalled route. `parse.suggest_for_statement_txn` is a stub that always returns nothing.
+- `*_checked` wrappers (`journal.post_period_checked`, `delete_entry_checked`) exist only to add a status guard.
+
+**Wasted work.** Ingest downloads every file from storage and decodes it twice: once for the router's peek (`orchestrate._build_digest`), again to parse it (`parse._extract_transactions`).
+
+**What prod looks like** (2026-12-20): 12 periods, all `closed`; 180 reconciliation rows, all `reconciled`; 191 stated balances (about 16 a month, all typed). Bank and card statements are all CSV or XLSX exports (21 CSV, 1 XLSX); the PDFs are 11 paystubs and 8 mortgage statements. The PDF statement extractor hasn't been used on prod.
+
+## Decisions
+
+### Private terms in a table
+Names and street addresses have no pattern a regex can find, so the scrubber redacts them from a list of literal terms. Today that list is the `PII_IDENTITY_TERMS` env var, which:
+- fails silently: unset, the app starts and names reach the model. It's set on staging and local but not on prod;
+- must be set by hand per environment, and can't be read back through the Render MCP;
+- needs a redeploy to change, and can't hold a term with a comma.
+
+Instead:
+- **Table** `pii_terms (term text primary key, created_at)`. The migration enables RLS and revokes anon access like the other tables. It never holds values: migrations are committed.
+- **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both (terms from `pii_terms`, keep terms from accounts) and pass them in. `pii_identity_terms` and `pii_identity_term_list` leave settings, and `PII_IDENTITY_TERMS` leaves `render.yaml` and `.env.example`.
+- **Editing:** a "Private terms" list on the Accounts page; `GET`, `POST` and `DELETE /pii-terms`.
+- **Fails loudly:** an empty table is a warning on the Ingest step ("No private terms set: names will reach the model"). Until step 4, the Period detail page shows it.
+- **Values:** typed once per environment in the new list, or copied from the current env var on staging and local with a one-off script. The prod→staging refresh carries them after that.
+
+### Period status: `open` and `closed` only
+- `pending_review` and `pending_close` are removed. A migration maps them to `open` and tightens the check constraint. On prod it moves no rows.
+- The step a month is on is worked out from its data by the workflow (below), not stored.
+- Guards become one rule: a closed period can't be changed. That includes running reconciliation and posting closing entries, which today are also allowed on closed periods. Reopen stays as the way back. `/step-back` and `/status` are removed; `close` sets `closed`.
+- iOS needs no change: it only checks `closed`.
+- The "ready to close" push is sent by the workflow when reconciliation comes back clean, instead of on a status change. iOS doesn't read the push's `kind`, so the payload can change freely.
+
+### `app/workflows/close.py`: one file
+```
+backend/app/workflows/
+  __init__.py
+  close.py
+```
+- **One file per workflow.** Everything specific to a workflow lives in its file; services hold only logic other code also uses. A future workflow gets its own `workflows/<name>.py`. This goes in `docs/backend.md`.
+- `services/orchestrate.py` folds into `close.py` and is deleted: the digest and router prompt (used only by ingest) and the ingest loop. `schemas/orchestrate.py` becomes `schemas/close.py` (`CloseState` and the ingest event shapes).
+- `get_state(db, period) -> CloseState`: the current step, and for each step `done` and `blocked_reason` (e.g. "3 documents need a source account", "1 document failed to parse").
+- One function per step:
+
+  | Step | Function | Done when | What it does |
+  |---|---|---|---|
+  | Ingest | `ingest` (streams progress) | No pending or failed documents | Route with the router agent, parse each document, classify once |
+  | Review | none (edits through existing endpoints) | No staged transactions | The user fixes accounts, approves, rejects (duplicates included) |
+  | Post | `post` | No approved, unposted transactions | Posts approved transactions to the journal |
+  | Balances | `save_balances` | Every active, non-memo Asset and Liability account has a stated balance | Upserts stated balances. Memo accounts (e.g. unvested RSUs) are optional: they're a snapshot, not reconciled |
+  | Reconcile | `reconcile` | A reconciliation run after the last change, with every row `reconciled` | Runs reconciliation and, if gaps remain, the analyzer; sends the "ready to close" push when clean |
+  | Close | `close` | Period is `closed` | Closing entries + equity rollup + `closed`, in one transaction. Refuses while any gap remains, and names the accounts |
+
+- Investment gaps from market moves are cleared the way they are today, with the targeted unrealized G/L entry, then reconcile again.
+- The workflow owns sequencing, guards and commits. Ingest commits per document, so one bad file doesn't roll back the others; every other step is one transaction.
+- Review isn't a function because it's many small edits. The workflow only reports when it's done.
+
+### `services/` changes
+- **Services flush, callers commit.** The `db.commit()` calls in services go; routes and the workflow commit. This is what makes a step atomic. Two cases to handle:
+  - **A failed parse.** `parse_document` commits `failed` itself today. Instead it raises, and `close.ingest` rolls back, marks the document `failed` and commits.
+  - **Background tasks.** `apns.notify_user_background` opens its own session, so it keeps its commit. It's the only one.
+- **Read each file once.** Ingest reads the bytes once; the digest and the parser both take them. `parse.parse_document` takes the bytes instead of reading storage itself.
+- **One parse-then-classify.** `close.ingest` is the only place it happens. `ingest(document_id=…)` reparses one document with its current type and source account (which you may have corrected), skipping the router. `document.parse_and_classify` goes.
+- **Guards in one place.** An `OpenPeriod` dependency next to `ExistingPeriod` (`dependencies/period.py`) returns 400 for a closed period on edit routes; the workflow checks the same. The `*_checked` wrappers and per-service status checks go.
+- **Dead code removed:** `review_queue` (model, table, deletes, the two test fixtures), reconciliation status `adjusted` (constraint and `StatusBadge`), `/periods/{id}/parse`, `parse_period`, `parse_all_documents`, `parseAllDocuments`, `/orchestrate-parse` (non-streaming) and its wrapper, `/step-back`, `/status`.
+
+### Agents, tools and skills
+
+Tools and skills go where they remove work from the user, not on every agent. The rule in `docs/agents.md` still holds: an agent gets tools only when what it needs depends on what it finds. The extractors (statement, paystub, mortgage), the schema mapper and the router keep their shape: their input is one document or a fixed digest.
+
+What makes the close slow today, and the change for each:
+
+- **The classifier has no memory.** Every month the same merchants go to the model fresh, and your corrections are lost. Your corrections are kept: `transaction.update_account` writes `suggested_account_code` at confidence 1, and posted rows keep it.
+  - **In code, first:** a staged row whose normalized description (`parse._normalize_description`) matches a posted row from an earlier period gets that row's account at confidence 1. `classify_period` already skips rows with confidence above 0, so they never reach the model. This replaces the `suggest_for_statement_txn` stub.
+  - **`tools/history.py`:** a `history` toolset with `past_classifications(merchant)`, which returns how similar descriptions were posted in earlier periods (scrubbed in the service it calls, limited, newest first). The classifier uses it for rows code couldn't match, such as descriptions with a changing reference number.
+  - **`skills/classify-transaction/`:** the steps the classifier follows: check history, then transfers between your own accounts (card payments, savings moves), refunds, then categories. The sign rules move out of `INSTRUCTIONS` into the skill.
+  - The classifier gains `deps_type=PeriodDeps`, the `history` toolset and the skill, like the reconciliation agent.
+- **You type every stated balance by hand,** about 16 a month. Statements print some of them:
+  - **Mortgage statements** (PDF) print the outstanding principal. `ExtractedMortgage` gains `principal_balance` (optional), and ingest saves it as the loan account's stated balance.
+  - **Bank CSV exports** may have a running-balance column. If they do, `statement_mapper` learns a balance alias and ingest saves the last posted row's balance. Check the headers of the 11 bank CSVs first; if none have one, skip this part.
+  - Credit cards and anything else stay typed. A balance a statement filled in is shown as such in the Balances step, and you can overwrite it.
+  - The PDF statement extractor isn't changed: nothing on prod uses it.
+- **Reconciliation analysis is a separate click, and can't spot a missing statement.**
+  - **`tools/ledger.py`** gains `account_documents(account_code)`: the documents uploaded for the account this period, with type and parse status.
+  - **`skills/reconcile-gap/`** gains a first cause to check: a missing or unparsed statement (a gap equal to a whole statement's activity).
+  - `close.reconcile` runs the analysis itself when gaps remain, so the step shows causes without another click. `/reconcile/analyze` stays for running it again.
+
+Where agent runs live: services run agents other code also uses (classifier, extractors, reconciliation analysis). The router runs only in ingest, so its prompt building and run move into `workflows/close.py` with the rest of the orchestrate code. `docs/agents.md` is updated to say so.
+
+### Routes
+`routes/close.py` under `/periods/{period_id}/close`:
+- `GET ""` → `CloseState`
+- `POST /ingest` → SSE stream (body may name one `document_id` to reparse it)
+- `POST /post`, `POST /balances`, `POST /reconcile`, `POST /finish` → the new `CloseState`
+
+Review edits (account, approve, reject, manual entries), reopen, unpost, targeted unrealized G/L and the reconciliation analyzer keep their current endpoints. `/periods/{id}/balances`, `/periods/{id}/post`, `/periods/{id}/reconcile` (POST), `/reconcile/post-closing` and `/reconcile/post-equity-rollup` are replaced by the close routes and removed in step 6.
+
+### Frontend
+- The wizard is the only way to close a month. It loads `GET /close`, opens on the step it names, disables blocked steps and shows the reason.
+- The Journal and Reconcile pages become panels inside the wizard's Review and Reconcile steps (their tables are moved, not rewritten). Their routes redirect to the wizard.
+- The Period detail page becomes a summary (documents, counts, status) with a "Continue close" button. Upload stays there and in the wizard's Ingest step.
+- `PeriodStepper`, `WorkflowHint` and the client-side status logic are removed. The Periods list shows `open` or `closed`.
+
+### Not changing
+- The report services (`dashboard.py`, `statements.py`) load journal lines into Python. It's fine at one user's scale and easier to read than SQL.
+- The extractors' prompts, the router agent, the scrubber and transaction statuses (staged / approved / rejected / posted).
+- `AGENT_MODEL` (Haiku for every agent). Revisit only if 5b doesn't cut review.
+- Parsing documents one after another. They share one database session; running them in parallel isn't worth the extra sessions yet.
+
+## Steps
+
+Each step is one PR (5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
+
+0. **Private terms table.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Tests: names in a term are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools); an empty table logs and shows the warning. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
+1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
+2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
+3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
+4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read files once. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
+5. **Agents, tools and skills.** Each measured on staging before the next:
+   - a. History match in code, replacing the stub (no agent change).
+   - b. Classifier with the `history` toolset and the `classify-transaction` skill.
+   - c. Mortgage principal balance (and bank CSV balance if the exports have one) saved as stated balances; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis.
+
+   Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance saving are tested in service tests.
+6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic.
+7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
+
+## How we'll know it works
+
+- **Smoother:** a month closes on staging with one call per step and no `/status` calls in the network tab. Reloading on any step lands on that step.
+- **Atomic:** forcing an error between closing entries and the rollup leaves the period `open` with no closing entries.
+- **Simpler:** `services/` has one `db.commit()` (the APNs background task), no status checks other than "closed" and one parse path. Backend and frontend line counts both go down.
+- **Faster:** ingest makes one storage read per document (visible in Logfire).
+- **Less work:** on a staging month copied from prod, before and after step 5, count the transactions you change by hand after ingest and the balances you type. Most repeat merchants should arrive classified; the mortgage balance should be filled in.
+- Tests green at every step: pytest, ruff, alembic check, vitest, oxlint, tsc.
+
+## Left to do
+
+- [ ] 0. Private terms table, entered on staging and prod
+- [ ] 1. Dead code
+- [ ] 2. Two statuses
+- [ ] 3. Services flush, callers commit
+- [ ] 4. The workflow
+- [ ] 5a. History match in code
+- [ ] 5b. Classifier with history tools and skill
+- [ ] 5c. Statement balances, `account_documents`, automatic analysis
+- [ ] 6. One close interface
+- [ ] 7. Docs, staging, prod

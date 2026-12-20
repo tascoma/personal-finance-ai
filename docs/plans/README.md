@@ -9,6 +9,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
+| [Close workflow](close-workflow.md) | Planned |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -79,4 +80,16 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 
 Not scheduled.
 
-- Decide whether `PII_IDENTITY_TERMS` and APNs stay. `PII_IDENTITY_TERMS` is set on staging and local but not on prod.
+- Decide whether APNs stays. `PII_IDENTITY_TERMS` moves to a table in the [close workflow](close-workflow.md) plan (step 0).
+
+**Close workflow** ([plan](close-workflow.md))
+- [ ] 0. Private terms table, entered on staging and prod
+- [ ] 1. Dead code
+- [ ] 2. Two statuses
+- [ ] 3. Services flush, callers commit
+- [ ] 4. The workflow
+- [ ] 5a. History match in code
+- [ ] 5b. Classifier with history tools and skill
+- [ ] 5c. Statement balances, `account_documents`, automatic analysis
+- [ ] 6. One close interface
+- [ ] 7. Docs, staging, prod
