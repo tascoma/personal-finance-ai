@@ -10,7 +10,12 @@ from app.dependencies.auth import CurrentUserId, get_current_user_id
 from app.dependencies.db import DbSession
 from app.dependencies.period import ExistingPeriod, OpenPeriod
 from app.schemas.api_responses import ReconciliationAnalysisSchema, StatedBalanceItem
-from app.schemas.close import CloseState, IngestRequest, RecategorizeRequest
+from app.schemas.close import (
+    CloseState,
+    IngestRequest,
+    MarketAdjustmentsRequest,
+    RecategorizeRequest,
+)
 from app.workflows import close
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,22 @@ async def reconcile(
     if analysis is not None:
         state.analysis = ReconciliationAnalysisSchema.model_validate(analysis.model_dump())
     return state
+
+
+@router.post("/market-adjustments")
+async def post_market_adjustments(
+    db: DbSession,
+    period: OpenPeriod,
+    body: MarketAdjustmentsRequest,
+    background_tasks: BackgroundTasks,
+    user_id: CurrentUserId,
+) -> CloseState:
+    """Post the market adjustments the user approved (see `close.post_market_adjustments`)."""
+    try:
+        await close.post_market_adjustments(db, period, body.account_codes, background_tasks, user_id)
+    except close.CloseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await close.get_state(db, period)
 
 
 @router.post("/finish")

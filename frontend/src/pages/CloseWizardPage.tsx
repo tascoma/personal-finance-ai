@@ -12,6 +12,7 @@ import DocumentsPanel from '../components/close/DocumentsPanel'
 import ReviewPanel from '../components/close/ReviewPanel'
 import JournalEntriesPanel from '../components/close/JournalEntriesPanel'
 import ReconcilePanel from '../components/close/ReconcilePanel'
+import MarketReviewCard from '../components/close/MarketReviewCard'
 import { useConfirm } from '../hooks/useConfirm'
 import { useRefreshPeriod } from '../hooks/useRefreshPeriod'
 import { useToast } from '../contexts/useToast'
@@ -112,7 +113,8 @@ export default function CloseWizardPage() {
     review: continueBtn,
     post: done || !canEdit ? continueBtn : actionBtn('Post transactions', 'Posting…', post.isPending, () => post.mutate()),
     balances: canEdit ? actionBtn('Save balances', 'Saving…', saveBalances.isPending, () => saveBalances.mutate()) : continueBtn,
-    reconcile: !canEdit || done
+    // While market adjustments wait for approval, the card above holds the step's main button.
+    reconcile: !canEdit || done || state.market_review
       ? <>{canEdit && <button className="btn btn-secondary" disabled={reconcile.isPending} onClick={() => reconcile.mutate()}>Reconcile again</button>}{continueBtn}</>
       : actionBtn('Reconcile', 'Reconciling…', reconcile.isPending, () => reconcile.mutate()),
     close: canEdit && actionBtn('Close month', 'Closing…', finish.isPending, () => ask({
@@ -199,7 +201,13 @@ export default function CloseWizardPage() {
                 </div>
               )}
               {open === 'reconcile' && (
-                <ReconcilePanel periodId={periodId} accounts={periodData.accounts} periodEnd={period.period_end} analysis={analysis} />
+                <div className="stack gap-4">
+                  {state.market_review && (
+                    <MarketReviewCard key={state.market_review.adjustments.map((a) => `${a.account_code}:${a.amount}`).join(',')}
+                      periodId={periodId} review={state.market_review} canEdit={canEdit} onDone={moveTo} />
+                  )}
+                  <ReconcilePanel periodId={periodId} accounts={periodData.accounts} periodEnd={period.period_end} analysis={analysis} />
+                </div>
               )}
               {open === 'close' && (canEdit ? <ClosingPreview data={reconData} /> : (
                 <div className="stack gap-3" style={{ alignItems: 'center', padding: 32 }}>
