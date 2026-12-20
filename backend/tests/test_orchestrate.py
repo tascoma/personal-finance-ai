@@ -5,10 +5,12 @@ sub-agents (statement/paystub/mortgage) and the classifier are stubbed where
 needed so tests run without network or real Anthropic calls.
 """
 
+import json
 import uuid
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import openpyxl
@@ -18,7 +20,6 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.agents.models import AgentError
 from app.agents.paystub import paystub_agent
 from app.agents.router import DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
@@ -31,6 +32,15 @@ from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
+
+
+async def _run(session, period_id) -> SimpleNamespace:
+    """Run the orchestration stream to the end and return its `complete` event."""
+    complete: dict = {}
+    async for event in orchestrate_service.orchestrate_parse_stream(session, period_id):
+        if event["event"] == "complete":
+            complete = event
+    return SimpleNamespace(**complete)
 
 
 @pytest_asyncio.fixture
@@ -174,7 +184,7 @@ async def test_orchestrate_parses_all_pending_documents(
     )
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 2
     assert result.failed == 0
@@ -211,7 +221,7 @@ async def test_orchestrate_corrects_wrong_document_type(
     )
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 1
 
@@ -276,7 +286,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
     )
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 1
     assert result.classifier_ran is False
@@ -325,7 +335,7 @@ async def test_orchestrate_one_failure_does_not_block_others(
     )
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 1
     assert result.failed == 1
@@ -352,7 +362,7 @@ async def test_orchestrate_unresolved_source_account_is_needs_review(
     monkeypatch.setattr(classify_service, "classify_period", classifier_mock)
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 0
     assert result.failed == 0
@@ -372,11 +382,10 @@ async def test_orchestrate_no_pending_documents_is_noop(
     stub_agent(monkeypatch, router_agent, called)
 
     async with session_factory() as session:
-        result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
+        result = await _run(session, open_period.period_id)
 
     assert result.parsed == 0
     assert result.failed == 0
-    assert result.steps == []
     called.assert_not_awaited()
 
 
@@ -478,7 +487,7 @@ async def test_unreadable_file_error_is_scrubbed_but_stays_diagnostic(store):
 # ── HTTP route tests ─────────────────────────────────────────────────────────
 
 
-async def test_route_returns_orchestration_result(
+async def test_stream_route_reports_the_result(
     client: AsyncClient, csv_bank_doc, open_period, monkeypatch
 ):
     stub_agent(monkeypatch, router_agent,
@@ -494,22 +503,10 @@ async def test_route_returns_orchestration_result(
     )
 
     response = await client.post(
-        f"/api/periods/{open_period.period_id}/orchestrate-parse"
+        f"/api/periods/{open_period.period_id}/orchestrate-parse/stream"
     )
     assert response.status_code == 200
-    body = response.json()
-    assert body["parsed"] == 1
-    assert body["failed"] == 0
-
-
-async def test_route_returns_502_when_orchestrator_agent_fails(
-    client: AsyncClient, csv_bank_doc, open_period, monkeypatch
-):
-    stub_agent(monkeypatch, router_agent,
-        AsyncMock(side_effect=AgentError("LLM exploded")),
-    )
-
-    response = await client.post(
-        f"/api/periods/{open_period.period_id}/orchestrate-parse"
-    )
-    assert response.status_code == 502
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    complete = next(e for e in events if e["event"] == "complete")
+    assert complete["parsed"] == 1
+    assert complete["failed"] == 0

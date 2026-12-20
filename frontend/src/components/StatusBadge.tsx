@@ -10,7 +10,6 @@ const MAP: Record<string, { cls: string; label: string }> = {
   pending:        { cls: 'badge--amber',  label: 'Pending' },
   failed:         { cls: 'badge--red',    label: 'Failed' },
   reconciled:     { cls: 'badge--green',  label: 'Reconciled' },
-  adjusted:       { cls: 'badge--accent', label: 'Adjusted' },
   staged:         { cls: 'badge--amber',  label: 'Staged' },
   approved:       { cls: 'badge--accent', label: 'Approved' },
   debit:          { cls: 'badge--accent', label: 'Debit' },

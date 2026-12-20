@@ -10,7 +10,6 @@ import hashlib
 import logging
 import re
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -29,7 +28,6 @@ from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.models.review_queue import ReviewQueue
 from app.services import scrub
 from app.services import term as term_service
 from app.services.document import read_file
@@ -157,12 +155,6 @@ async def parse_document(
     document.parse_status = "in_progress"
     await db.flush()
 
-    prior_txn_ids_result = await db.scalars(
-        select(RawTransaction.raw_txn_id).where(RawTransaction.document_id == document_id)
-    )
-    prior_txn_ids = prior_txn_ids_result.all()
-    if prior_txn_ids:
-        await db.execute(delete(ReviewQueue).where(ReviewQueue.raw_txn_id.in_(prior_txn_ids)))
     await db.execute(
         delete(RawTransaction).where(RawTransaction.document_id == document_id)
     )
@@ -229,32 +221,6 @@ async def parse_document(
         llm_model,
     )
     return rows_written
-
-
-async def parse_period(
-    db: AsyncSession,
-    period_id: uuid.UUID,
-) -> dict[uuid.UUID, int | str]:
-    """Parse every pending document in the period.
-
-    Per-document errors are caught and recorded in the result dict so a single
-    bad file doesn't abort the rest.
-    """
-    result_pending = await db.scalars(
-        select(Document).where(
-            Document.period_id == period_id,
-            Document.parse_status == "pending",
-        )
-    )
-    pending: Sequence[Document] = result_pending.all()
-    results: dict[uuid.UUID, int | str] = {}
-    for doc in pending:
-        try:
-            count = await parse_document(db, doc.document_id)
-            results[doc.document_id] = count
-        except ParseError as exc:
-            results[doc.document_id] = str(exc)
-    return results
 
 
 # ── extraction dispatch ─────────────────────────────────────────────────────

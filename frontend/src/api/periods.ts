@@ -1,7 +1,6 @@
 import { del, get, post, streamPost } from './client'
 import type {
   OrchestrationEvent,
-  OrchestrationResult,
   Period,
   PeriodCreate,
   PeriodDetailResponse,
@@ -34,14 +33,6 @@ export function reopenPeriod(periodId: string): Promise<Period> {
 
 export function deletePeriod(periodId: string): Promise<{ ok: boolean }> {
   return del<{ ok: boolean }>(`/periods/${periodId}`)
-}
-
-export function parseAllDocuments(periodId: string): Promise<{ parsed: number; errors: string[] }> {
-  return post<{ parsed: number; errors: string[] }>(`/periods/${periodId}/parse`)
-}
-
-export function orchestrateParse(periodId: string): Promise<OrchestrationResult> {
-  return post<OrchestrationResult>(`/periods/${periodId}/orchestrate-parse`)
 }
 
 export function orchestrateParseStream(periodId: string): AsyncGenerator<OrchestrationEvent> {

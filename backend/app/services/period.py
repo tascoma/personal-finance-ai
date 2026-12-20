@@ -30,14 +30,12 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
-from app.models.review_queue import ReviewQueue
 from app.models.stated_balance import StatedBalance
 from app.schemas.account import AccountRead
-from app.schemas.api_responses import ParseResult, PeriodDetailResponse, StatedBalanceItem
+from app.schemas.api_responses import PeriodDetailResponse, StatedBalanceItem
 from app.schemas.document import DocumentRead
 from app.schemas.period import PeriodRead
 from app.services import document as document_service
-from app.services import parse as parse_service
 from app.services import stated_balance as stated_balance_service
 from app.services.document import remove_files
 
@@ -184,12 +182,11 @@ async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
         raise PeriodError("Period not found")
 
     # Delete in FK dependency order so no constraint is violated.
-    # review_queue → raw_transactions → journal_lines → journal_entries
+    # raw_transactions → journal_lines → journal_entries
     #              → documents → stated_balances → reconciliation → period
     storage_keys = list(
         await db.scalars(select(Document.storage_key).where(Document.period_id == period_id))
     )
-    await db.execute(delete(ReviewQueue).where(ReviewQueue.period_id == period_id))
     await db.execute(delete(RawTransaction).where(RawTransaction.period_id == period_id))
     entry_ids = await db.scalars(
         select(JournalEntry.entry_id).where(JournalEntry.period_id == period_id)
@@ -268,14 +265,6 @@ async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailRes
         next_status=next_status(period.status),
         prev_status=prev_status(period.status),
     )
-
-
-async def parse_all_documents(db: AsyncSession, period_id: uuid.UUID) -> ParseResult:
-    results = await parse_service.parse_period(db, period_id)
-    errors = [str(err) for err in results.values() if isinstance(err, str)]
-    parsed = sum(1 for v in results.values() if not isinstance(v, str))
-    logger.info("Parsed %d documents for period %s, %d errors", parsed, period_id, len(errors))
-    return ParseResult(parsed=parsed, errors=errors)
 
 
 async def upsert_balances(

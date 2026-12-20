@@ -647,31 +647,6 @@ async def test_parse_blocked_when_period_not_open(
             await parse_service.parse_document(session, csv_document.document_id)
 
 
-async def test_parse_period_continues_past_failures(
-    session_factory, csv_document, open_period, store
-):
-    key = f"{open_period.period_id}/broken.csv"
-    store.files[key] = _text("not,a,real,statement\nfoo,bar,baz,qux\n")
-
-    async with session_factory() as session:
-        bad = Document(
-            period_id=open_period.period_id,
-            document_type="bank_statement",
-            file_name="broken.csv",
-            storage_key=key,
-            source_account_code=100101,
-            parse_status="pending",
-        )
-        session.add(bad)
-        await session.commit()
-        await session.refresh(bad)
-
-        results = await parse_service.parse_period(session, open_period.period_id)
-
-    assert results[csv_document.document_id] == 3
-    assert isinstance(results[bad.document_id], str)
-
-
 # ── HTTP route tests ─────────────────────────────────────────────────────────
 
 

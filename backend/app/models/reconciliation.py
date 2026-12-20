@@ -21,7 +21,7 @@ class Reconciliation(Base):
     __tablename__ = "reconciliation"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('reconciled', 'adjusted', 'pending')",
+            "status IN ('reconciled', 'pending')",
             name="ck_recon_status",
         ),
     )

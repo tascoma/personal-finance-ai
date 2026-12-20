@@ -125,7 +125,10 @@ def _schema() -> None:
         eng = _make_engine()
         try:
             async with eng.begin() as conn:
-                await conn.run_sync(Base.metadata.drop_all)
+                # Start from an empty schema: `drop_all` only knows today's models, so a
+                # table whose model was deleted would survive it and block the drops.
+                await conn.execute(text("DROP SCHEMA public CASCADE"))
+                await conn.execute(text("CREATE SCHEMA public"))
                 await conn.run_sync(Base.metadata.create_all)
         finally:
             await eng.dispose()
