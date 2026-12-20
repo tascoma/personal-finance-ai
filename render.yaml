@@ -122,6 +122,9 @@ projects:
             preDeployCommand: uv run --no-dev alembic upgrade head
             startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
             healthCheckPath: /health
+            # Adding a variable redeploys main, so these join at the Supabase Auth release
+            # (each is the code's default today): SCRUB_BEFORE_LLM "true", LOG_LEVEL INFO,
+            # APNS_BUNDLE_ID com.tascoma.personalfinanceai, APNS_USE_SANDBOX "false".
             envVars:
               - key: DATABASE_URL # prod Supabase project, session pooler (port 5432)
                 sync: false
@@ -131,8 +134,6 @@ projects:
                 sync: false
               - key: PII_IDENTITY_TERMS
                 sync: false
-              - key: SCRUB_BEFORE_LLM
-                value: "true"
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
@@ -145,8 +146,6 @@ projects:
                 sync: false
               - key: STORAGE_SECRET_ACCESS_KEY
                 sync: false
-              - key: LOG_LEVEL
-                value: INFO
               # APNs (iOS push). notify_user() is a no-op until these are set.
               - key: APNS_AUTH_KEY_P8
                 sync: false
@@ -154,10 +153,6 @@ projects:
                 sync: false
               - key: APNS_TEAM_ID
                 sync: false
-              - key: APNS_BUNDLE_ID
-                value: com.tascoma.personalfinanceai
-              - key: APNS_USE_SANDBOX
-                value: "false"
 
           - type: web
             name: personal-finance-ai-frontend-prod
