@@ -60,7 +60,7 @@ export default function ReconcilePanel({ periodId, accounts, periodEnd, analysis
       </div>
 
       {!ran ? (
-        <p className="muted">Not reconciled yet. Reconcile compares the journal with your stated balances, and posts market movement on investment accounts as unrealized gain or loss.</p>
+        <p className="muted">Not reconciled yet. Reconcile compares the journal with your stated balances. Market movement on investment accounts is proposed for you to review; nothing is posted until you approve it.</p>
       ) : (
         <>
           {analysis ? (
