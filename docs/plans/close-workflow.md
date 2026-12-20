@@ -1,18 +1,6 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20). Steps 4a–6 are written as a chain of open PRs, each based on the one before, none merged yet (merges on hold, 2026-12-20):
-
-| Step | PR | Branch | Base |
-|---|---|---|---|
-| docs for steps 2–3 | #68 | `docs/after-step-3` | `main` (its commit is also in #69) |
-| 4a. The workflow | #69 | `feat/close-workflow` | `main` |
-| 4b. Ingest efficiency | #70 | `feat/ingest-efficiency` | #69 |
-| 5a. History match | #71 | `feat/history-match` | #70 |
-| 5b. Classifier history tool and skill | #72 | `feat/classifier-history` | #71 |
-| 5c. Statement balances, automatic analysis | #73 | `feat/statement-balances` | #72 (migration `bac4841f9b88`) |
-| 6. One close interface | #74 | `feat/one-close-interface` | #73 |
-
-Merge order: #68 and #69, check 4a on staging and record the Logfire ingest baseline; then for each PR above, retarget the next one to `main` *before* merging it with `--delete-branch` (or GitHub closes the child), merge, and check it on staging as its step's "Still to do" says. Step 7 starts once the chain is in `main` and checked on staging. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** on staging. Steps 0–6 are in `main` (#61–#74, merged 2026-12-20) and deployed to staging at `c07b4f2`, migration `bac4841f9b88` included; prod still runs step 3. What's left is step 7: the staging checks below (each step's "Still to do"), then prod by hand. The Logfire baseline for 4b was skipped: the chain was merged in one go, so ingest's speed can't be compared with a run before 4b.
 
 ## Goal
 
@@ -222,26 +210,26 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **Carry-forward leaves out memo and investment accounts.** On prod, last month's balance was right 39 of 39 times for non-memo accounts with no activity, and 0 of 10 for memo (RSU) accounts. Investment accounts only look inactive until reconcile posts their unrealized G/L.
      - **Reconcile is done when the last run still matches the live balances.** Any change since, deletions included, means reconcile again, with no timestamps to keep.
      - **`blocked_reason` is what the user must do or fix.** It's None when the step's own button finishes it (pending documents, an unrun reconciliation).
-     - **`finish` skips closing entries or a rollup already posted by hand**, for the Reconcile page's buttons until step 6.
+     - **`finish` skips closing entries or a rollup already posted by hand**, for the Reconcile page's buttons until step 6 (which removed them).
      - **`/documents/{id}/parse` goes through `close.reparse`.** Reparsing opening balances replaces the earlier entry (in `parse.parse_document`).
-   - b. **Ingest efficiency.** Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. First record a Logfire baseline of a month's ingest on 4a (wall time, model calls, storage reads), then compare. Written on `feat/ingest-efficiency`, stacked on #69, with these choices:
+   - b. **Ingest efficiency.** Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. Done in #70, with these choices:
      - **A parse is three parts.** `parse.prepare` (session: type check, redaction, term learning), `parse.extract` (no session: the model calls or the mapper) and `parse.save` (session: replace the rows). `parse_document` runs the three in a row for one document; `close.ingest` prepares every document in order, extracts them concurrently, then saves them in plan order.
      - **Preparing stays sequential**, so a term learned from one document is redacted from the next before any model sees either. `term.learn` returns what it kept, and the run adds it to the terms it holds.
      - **`file_readers.decode`** decodes by extension once; the router's peek and the parse share the result. A file that can't be read fails its parse with the reader's message, without a second download.
      - **`parse.ParseContext`**: keep terms, private terms and compiled paystub rules from one accounts query and one terms query per run. `suggest_for_paystub_line`, `account_keep_terms` and the `suggest_for_statement_txn` stub go (5a adds the history match in its place). The classifier keeps its own accounts query, one per run.
      - **`MODEL_CONCURRENCY = 4`** (`agents/models.py`) caps the extractions, and separately the classifier's batches. Storage reads run concurrently too.
-     - **Still to do:** the Logfire baseline on staging once 4a is there, and the comparison once this merges.
+     - **Still to do:** on staging, check in Logfire that a month's ingest makes one storage read and one decode per document and a fixed number of account queries. No baseline was recorded, so there's no before-and-after.
 5. **Agents, tools and skills.** Each measured on staging before the next:
-   - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change). Written on `feat/history-match`, stacked on 4b, with these choices:
+   - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change). Done in #71, with these choices:
      - **It runs at the start of `classify.classify_period`**, so ingest and the Journal page's Classify button both use it. Rows it matches count in the returned total and never reach the model.
      - **One query per run:** posted rows in other periods, grouped by normalized description (the SQL twin of `parse.normalize_description`), kept when they name exactly one account and that account is active.
-     - **Still to do:** measure on staging (rows matched, and how many of them get changed by hand) once 4a and 4b are there.
-   - b. Classifier with the `history` toolset and the `classify-transaction` skill. Written on `feat/classifier-history`, stacked on 5a, with these choices:
+     - **Still to do:** measure on staging (rows matched, and how many of them get changed by hand).
+   - b. Classifier with the `history` toolset and the `classify-transaction` skill. Done in #72, with these choices:
      - **`ClassifierDeps(history)`, not `PeriodDeps`.** Since 4b the classifier's batches run concurrently, and they can't share the request's session. `services/history.py` loads posted rows from other periods once per run (one query, grouped by normalized description and account, descriptions scrubbed), and `past_classifications` searches it in memory: substring match on the normalized description, active accounts only, newest first, at most 10.
      - **5a's match reads the same history** (`History.single_account`), so a classify run makes one history query, not two.
      - **The skill asks for every lookup in one response**, so history costs one extra model round trip per batch, plus one to load the skill.
      - **Still to do:** on staging, count classifier suggestions changed by hand in a month, before and after.
-   - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis. Written on `feat/statement-balances`, stacked on 5b, with these choices:
+   - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis. Done in #73, with these choices:
      - **The mapper reads a running balance** (`BALANCE_ALIASES`) into `MappedTxn.balance`, alias-resolved layouts only; the schema mapper isn't asked for one. `statement_mapper.closing_balance` takes the latest row dated on or before period end; on a tie it takes the last row of that date in date order, reading the file's direction from its first and last dates.
      - **Only `bank_statement` exports keep a balance.** A card export's balance column may not follow the ledger's sign, so it's left out.
      - **A mortgage statement's balance is the loan's** (`parse.MORTGAGE_LOAN_ACCOUNT`, 210102), not the checking account that paid it. Liabilities are stated positive, as printed.
@@ -251,7 +239,7 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **Still to do:** on a staging month, count the balances that arrive filled in (target about 6 of 17–19) and check the bank balances match what you'd type.
 
    Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
-6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic. Written on `feat/one-close-interface`, stacked on 5c, with these choices:
+6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic. Done in #74, with these choices:
    - **Six wizard steps, one per backend step** (`utils/closeSteps.ts`), in `CloseState.steps` order. A step can be opened when it's done or the month has reached it; later steps are disabled. The open step's `blocked_reason` shows above it.
    - **After a step's call the wizard goes where the new `CloseState` says.** Post, Save balances, Reconcile and Close month each make one call and open `current_step`; Documents and Review have a Continue button, enabled once the backend says the step is done.
    - **Panels live in `components/close/`:** `DocumentsPanel` (upload, parse, source account, reparse, unpost, delete, manual transactions; also on the Period page), `ReviewPanel` (the Journal page's To review and Approved tabs), `JournalEntriesPanel` (the Post step: entries and the manual entry form), `ReconcilePanel` (the Reconcile page without its closing and close cards; an Adjusting entry button opens the manual entry form). Every edit refetches the period's queries (`useRefreshPeriod`), so the close state follows.
@@ -260,6 +248,8 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
    - **Removed endpoints:** `POST /periods/{id}/balances`, `/post`, `/reconcile`, `/reconcile/post-unrealized`, `/post-closing`, `/post-equity-rollup` (and `post_unrealized_gl_targeted`). `GET /reconcile` and `/reconcile/analyze` stay. iOS used none of them.
    - **Still to do:** close a month in the browser on staging (step 7).
 7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
+   - **Docs done** (#75): architecture, backend and agents were updated in the PR for each step; this PR rewrites the README's close walk-through for the six wizard steps and the ingest stream.
+   - **Still to do:** close a month end to end on staging, with the checks in each step's "Still to do" and in "How we'll know it works". Then deploy the prod backend (its pre-deploy runs migration `bac4841f9b88`) and frontend by hand, and check prod.
 
 ## How we'll know it works
 
@@ -278,10 +268,10 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 1. Dead code (#63, staging and prod 2026-12-20)
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
-- [ ] 4a. The workflow (#69, open; with #68)
-- [ ] 4b. Ingest efficiency (#70, stacked on #69; Logfire baseline and comparison to do)
-- [ ] 5a. History match in code (#71, stacked on #70; staging check to do)
-- [ ] 5b. Classifier with history tools and skill (#72, stacked on #71; staging check to do)
-- [ ] 5c. Statement balances, `account_documents`, automatic analysis (#73, stacked on #72; staging check to do)
-- [ ] 6. One close interface (#74, stacked on #73; browser check on staging to do)
-- [ ] 7. Docs, staging, prod
+- [x] 4a. The workflow (#68, #69, staging 2026-12-20)
+- [x] 4b. Ingest efficiency (#70, staging 2026-12-20; Logfire check to do, no baseline)
+- [x] 5a. History match in code (#71, staging 2026-12-20; measure to do)
+- [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; measure to do)
+- [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; measure to do)
+- [x] 6. One close interface (#74, staging 2026-12-20; browser check to do)
+- [ ] 7. Docs (#75), a month closed on staging, prod
