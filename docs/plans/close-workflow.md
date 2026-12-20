@@ -1,6 +1,17 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is written on `feat/ingest-efficiency`, stacked on #69; 5a, the history match, on `feat/history-match`, stacked on 4b; 5b, the classifier's history tool and skill, on `feat/classifier-history`, stacked on 5a; 5c, statement balances, on `feat/statement-balances`, stacked on 5b. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20). Steps 4a–5c are written as a chain of open PRs, each based on the one before, none merged yet (merges on hold, 2026-12-20):
+
+| Step | PR | Branch | Base |
+|---|---|---|---|
+| docs for steps 2–3 | #68 | `docs/after-step-3` | `main` (its commit is also in #69) |
+| 4a. The workflow | #69 | `feat/close-workflow` | `main` |
+| 4b. Ingest efficiency | #70 | `feat/ingest-efficiency` | #69 |
+| 5a. History match | #71 | `feat/history-match` | #70 |
+| 5b. Classifier history tool and skill | #72 | `feat/classifier-history` | #71 |
+| 5c. Statement balances, automatic analysis | #73 | `feat/statement-balances` | #72 (migration `bac4841f9b88`) |
+
+Merge order: #68 and #69, check 4a on staging and record the Logfire ingest baseline; then for each PR above, retarget the next one to `main` *before* merging it with `--delete-branch` (or GitHub closes the child), merge, and check it on staging as its step's "Still to do" says. Step 6 starts from `feat/statement-balances` or from `main` once the chain is in. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -259,10 +270,10 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 1. Dead code (#63, staging and prod 2026-12-20)
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
-- [ ] 4a. The workflow (#69, open)
-- [ ] 4b. Ingest efficiency (`feat/ingest-efficiency`, stacked on #69; Logfire baseline and comparison to do)
-- [ ] 5a. History match in code (`feat/history-match`, stacked on 4b; staging check to do)
-- [ ] 5b. Classifier with history tools and skill (`feat/classifier-history`, stacked on 5a; staging check to do)
-- [ ] 5c. Statement balances, `account_documents`, automatic analysis (`feat/statement-balances`, stacked on 5b; staging check to do)
+- [ ] 4a. The workflow (#69, open; with #68)
+- [ ] 4b. Ingest efficiency (#70, stacked on #69; Logfire baseline and comparison to do)
+- [ ] 5a. History match in code (#71, stacked on #70; staging check to do)
+- [ ] 5b. Classifier with history tools and skill (#72, stacked on #71; staging check to do)
+- [ ] 5c. Statement balances, `account_documents`, automatic analysis (#73, stacked on #72; staging check to do)
 - [ ] 6. One close interface
 - [ ] 7. Docs, staging, prod

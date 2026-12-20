@@ -138,7 +138,9 @@ transactions → journal entries/lines → stated balances → reconciliation); 
 ## Agent pipeline (`app/agents/`)
 
 Each agent module declares only a plain `Agent(name=..., output_type=...,
-instructions=...)` named `<name>_agent` (conventions in `docs/agents.md`).
+instructions=...)` named `<name>_agent`, plus deps, toolsets and skills for
+the two agents that use them, classifier and reconciliation (conventions in
+`docs/agents.md`).
 Services build the prompt and call `agent.run(prompt,
 model=get_model(AGENT_MODEL))` themselves; routes only call services. Toolsets
 live in `app/tools/` and skills in `app/skills/`. Agents are built without a

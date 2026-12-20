@@ -306,7 +306,7 @@ personal-finance-ai/
 │   │   ├── models/              # SQLAlchemy ORM models (User, …)
 │   │   ├── schemas/             # Pydantic request/response schemas (auth, …)
 │   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation), models.py, deps.py
-│   │   ├── tools/               # Toolsets agents call (ledger lookups)
+│   │   ├── tools/               # Toolsets agents call (ledger lookups, posting history)
 │   │   ├── skills/              # SKILL.md instructions agents load on demand
 │   │   └── services/            # Business logic layer (auth, …)
 │   ├── scripts/                 # seed_accounts, check_storage and other one-offs
