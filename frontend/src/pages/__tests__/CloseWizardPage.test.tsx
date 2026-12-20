@@ -38,6 +38,8 @@ const api = vi.hoisted(() => ({
   fetchCloseState: vi.fn(),
   closeSaveBalances: vi.fn(),
 }))
+// The panels import API modules that pull in the real client; CI has no Supabase env.
+vi.mock('../../api/supabase', () => ({ supabase: {} }))
 vi.mock('../../api/periods', () => ({ fetchPeriodDetail: () => Promise.resolve(detail) }))
 vi.mock('../../api/close', () => ({
   fetchCloseState: api.fetchCloseState,
