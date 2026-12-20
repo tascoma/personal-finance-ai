@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is written on `feat/ingest-efficiency`, stacked on #69; 5a, the history match, on `feat/history-match`, stacked on 4b. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is written on `feat/ingest-efficiency`, stacked on #69; 5a, the history match, on `feat/history-match`, stacked on 4b; 5b, the classifier's history tool and skill, on `feat/classifier-history`, stacked on 5a. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -224,7 +224,11 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **It runs at the start of `classify.classify_period`**, so ingest and the Journal page's Classify button both use it. Rows it matches count in the returned total and never reach the model.
      - **One query per run:** posted rows in other periods, grouped by normalized description (the SQL twin of `parse.normalize_description`), kept when they name exactly one account and that account is active.
      - **Still to do:** measure on staging (rows matched, and how many of them get changed by hand) once 4a and 4b are there.
-   - b. Classifier with the `history` toolset and the `classify-transaction` skill.
+   - b. Classifier with the `history` toolset and the `classify-transaction` skill. Written on `feat/classifier-history`, stacked on 5a, with these choices:
+     - **`ClassifierDeps(history)`, not `PeriodDeps`.** Since 4b the classifier's batches run concurrently, and they can't share the request's session. `services/history.py` loads posted rows from other periods once per run (one query, grouped by normalized description and account, descriptions scrubbed), and `past_classifications` searches it in memory: substring match on the normalized description, active accounts only, newest first, at most 10.
+     - **5a's match reads the same history** (`History.single_account`), so a classify run makes one history query, not two.
+     - **The skill asks for every lookup in one response**, so history costs one extra model round trip per batch, plus one to load the skill.
+     - **Still to do:** on staging, count classifier suggestions changed by hand in a month, before and after.
    - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis.
 
    Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
@@ -251,7 +255,7 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [ ] 4a. The workflow (#69, open)
 - [ ] 4b. Ingest efficiency (`feat/ingest-efficiency`, stacked on #69; Logfire baseline and comparison to do)
 - [ ] 5a. History match in code (`feat/history-match`, stacked on 4b; staging check to do)
-- [ ] 5b. Classifier with history tools and skill
+- [ ] 5b. Classifier with history tools and skill (`feat/classifier-history`, stacked on 5a; staging check to do)
 - [ ] 5c. Statement balances, `account_documents`, automatic analysis
 - [ ] 6. One close interface
 - [ ] 7. Docs, staging, prod

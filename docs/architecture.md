@@ -167,9 +167,13 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    to each extracted raw transaction. Before it runs, code matches history: a
    row whose description (whitespace and case ignored) was posted in other
    periods, always to one account, gets that account at confidence 0.95 and
-   never reaches the model.
+   never reaches the model. For the rest, the `past_classifications` tool
+   (`app/tools/history.py`) shows how similar descriptions were posted before
+   (history loaded and scrubbed once per run by `services/history.py`), and
+   the `classify-transaction` skill gives the order to decide in: history,
+   transfers between your own accounts, refunds, then categories.
 4. **`reconciliation`** agent — assists reconciling computed vs. stated
-   balances during period close. The only agent with tools: `app/tools/ledger.py`
+   balances during period close. Its tools: `app/tools/ledger.py`
    reads each gap account's journal lines and unposted statement rows (scrubbed,
    read-only, scoped to the period by deps), and the `reconcile-gap` skill in
    `app/skills/` lists the causes to check.

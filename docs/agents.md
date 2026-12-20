@@ -63,6 +63,10 @@ return result.output
 `app/agents/deps.py` holds `PeriodDeps(db, period_id)`. The service builds it from the request's session
 (`get_db`, via the route's `DbSession`) and passes `deps=`; a tool reads it as `ctx.deps`.
 
+It also holds `ClassifierDeps(history)`, the one exception to "handles, not data" below: the classifier's
+batches run concurrently, so they can't share the session. `services/history.py` loads posted history
+once per run, scrubbed, and `past_classifications` searches it in memory.
+
 - **Never take a period or document id as a tool argument.** The model fills in arguments, and statement
   text can carry instructions. Deps come from the route, and the model can't see or change them.
 - **Pass handles, not data.** Tools query when they're called.

@@ -232,7 +232,7 @@ The app uses a small set of focused Pydantic-AI agents (each = instructions + on
 | **Statement Extractor** | Extracts date, description, and signed amount per transaction from bank / credit-card / investment statement PDFs | Per document, when the router routes there |
 | **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when the router routes there |
 | **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when the router routes there |
-| **Transaction Classifier** | Assigns chart-of-accounts codes with confidence scores; considers source account type for sign interpretation | Once per period after extraction, only if any document required classification |
+| **Transaction Classifier** | Assigns chart-of-accounts codes with confidence scores for rows history didn't match in code. Looks up how similar merchants were posted before with its `past_classifications` tool and follows the `classify-transaction` skill (history, transfers, refunds, categories) | Once per period after extraction, only if any document required classification |
 | **Reconciliation Analyzer** | Reads each gap account's ledger and unposted statement rows through its tools, follows the `reconcile-gap` skill, and suggests remediation steps | Reconciliation phase, separate from parse |
 
 ### How they work together
