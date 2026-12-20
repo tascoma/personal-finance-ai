@@ -1,0 +1,130 @@
+# Agent evals
+
+**Status:** backlog. Checked against the local copy of prod on 2026-12-20.
+
+## Goal
+
+Three outcomes:
+
+1. **The cheapest model that meets the best standard, per agent.** Past months are replayed through the models the gateway offers. Each agent gets the cheapest one that does as well as the best one found. Today every agent runs Haiku (`AGENT_MODEL` in `app/agents/models.py`).
+2. **Agents that get better from their mistakes.** A replay finds where the agents go wrong and proposes a fix. The fix can change, add or delete an agent, skill or tool, and it has to prove it helps before you accept it.
+3. **A live accuracy number.** From now on the app records what the AI suggested alongside what you posted, so accuracy can be read straight from the data.
+
+## Where we are
+
+**Your reviewed data is the answer key.** Every posted row went through your review, so its journal line holds the right account. On the local copy of prod:
+
+| Agent | Answer key | Inputs available | Usable now? |
+|---|---|---|---|
+| Classifier | 753 bank and card rows, posted to their final account | Description, amount, date (in the DB) | Yes |
+| Router | Document type and source account of 43 documents | Filename in the DB; the preview needs the file | Partly (filename only) |
+| Paystub extractor | 347 posted rows from 12 paystubs | The PDFs | Needs the originals |
+| Mortgage extractor | 21 posted rows from 8 statements | The PDFs | Needs the originals |
+| Schema mapper | Column mapping implied by the posted rows | CSV/XLSX headers and sample rows | Needs the originals |
+| Reconciliation analyzer | 75 adjusting entries you made by hand (the gap's cause and account) | Balances, ledger | Weak, later |
+| Statement extractor (PDF) | None: unused on prod | n/a | No |
+
+**What the AI suggested has been lost.** Correcting a row overwrites `suggested_account_code` (`transaction.py:182`) and sets the confidence to 1. That applies to 572 of the 1,121 posted rows, which most likely means you corrected them. So the database says what was right but not what the AI said, and today's accuracy can't be read from it. A replay works around this. Keeping the suggestion fixes it going forward. (`review_queue` was meant for this, with `llm_suggestion` and `user_decision`, but it was never written.)
+
+**Most original files aren't in storage.** 14 of 42 are in staging storage and the rest are in OneDrive. The coverage check in the close plan (step 0a) needs the same local folder of originals.
+
+## Decisions
+
+### Replay, don't simulate
+An eval case is a real past input and its reviewed answer. No synthetic data is generated: the history is already labelled, and synthetic merchants wouldn't teach anything about yours.
+
+### `pydantic_evals`, in `backend/evals/`
+It's already installed (it comes with `pydantic-ai`) and fits the stack: `Dataset`, `Case`, evaluators, a report table, and Logfire traces.
+```
+backend/evals/
+  build.py          # local DB (+ originals folder) -> cases
+  run.py            # python -m evals.run classifier --models haiku,sonnet
+  classifier.py     # one file per agent: task + evaluators
+  router.py
+  extractors.py
+```
+- **Cases are never committed.** `build.py` writes them to a gitignored folder. They hold your transactions.
+- **Every case goes through `scrub.for_llm`**, exactly as in production, so the eval measures what ships and sends nothing raw. This makes close step 0a a prerequisite.
+- **Runs are local and by hand**, against the local copy of prod, through the gateway. Not in CI: they cost money and need your data.
+
+### No peeking at the future
+A replayed month sees only what existed before it. The classifier's history (close step 5a/5b) is cut off at that period's start, and its chart of accounts is the current one. Otherwise history matching would score itself on its own answers.
+
+### What each eval scores
+- **Classifier:** exact account match. Also reported: accuracy on rows it was confident about (confidence at or above the flag threshold), how many it flagged, and its accuracy per merchant group (to find splits like Walmart grocery vs household).
+- **Router:** document type and source account both right.
+- **Extractors:** after the rows are matched by date and amount, rows found, rows missed, rows invented and wrong amounts. A paystub must still balance.
+- **Every eval:** cost and wall time per case, from the gateway's usage.
+
+### Picking a model: cheapest that meets the best
+- **Candidates: the gateway's catalog.** `evals/models.py` lists every gateway model worth trying (`gateway/<provider>:<model>`) with its price per million input and output tokens. You refresh it by hand from the gateway's model list. A model that can't do structured output or tool calls scores zero on its own and drops out.
+- **Providers you're willing to send data to.** Each provider in the list is one more company that sees your scrubbed statements. The list names only providers you've approved, and adding one is a deliberate edit.
+- **The standard is the best score found.** For each agent, the bar is the highest score any candidate reaches. A model meets the bar if its score is within the run's noise of the best, measured by running the top models more than once. The agent gets the cheapest model that meets the bar, priced by the cost of replaying a month. There's no fixed number to pick. If a cheaper model reaches the best score, it wins.
+- **What "score" means per agent.** The classifier is scored on accuracy. The extractors and schema mapper must miss and invent no rows first, and only then is accuracy compared, because a dropped row costs more review than a wrong account. A model that ever breaks a paystub's balance doesn't meet the bar.
+- **Screen, then confirm, to keep the sweep cheap.** Every candidate runs on a small screening set (about 2 months). The ones near the top run on all months, several times. Most of the catalog costs only the screen.
+- **Per-agent models.** `AGENT_MODEL` becomes a map in `app/agents/models.py` (`MODELS = {"classifier": ..., "router": ...}`). Each entry gets a comment with the date and report it came from. The close plan's "not changing `AGENT_MODEL`" line is lifted by this plan.
+- **Re-run when things change.** That means when the gateway adds models or changes prices, and after any self-healing change, because a better prompt can let a cheaper model meet the bar.
+
+### Self-healing, with you approving
+"Self-healing" means the evals find a weakness, a fix is built and proven, and you merge it. Nothing changes in the app by itself.
+
+**What a fix can be.** Anything under `app/agents/`, `app/skills/` and `app/tools/`, plus the service code that calls them:
+
+| Change | Example from this app |
+|---|---|
+| Edit an agent's instructions or output type | Move the sign rules out of the classifier's `INSTRUCTIONS` |
+| Edit a skill | Add a rule for Walmart and Sam's Club splits to `classify-transaction` |
+| Edit a tool | Have `past_classifications` return amounts too |
+| Add a skill or tool | `account_documents`, so the analyzer can spot a missing statement |
+| Add an agent | A separate agent for rows the classifier keeps flagging |
+| Delete a tool | Delete a tool the traces show is never called, or whose removal doesn't lower the score |
+| Delete an agent | Replace it with code that scores as well, e.g. history matching for repeat merchants, or routing by filename |
+| Merge or split agents | Split the classifier by bank or card, or merge two extractors with the same shape |
+
+**Who does it: Claude Code, through a project skill.** Changing several agents, skills and tools means writing code, not tweaking a prompt, so building a "fixer" agent inside the app would be the wrong tool. `.claude/skills/improve-agents/SKILL.md` is the procedure:
+1. **Run the evals** and read the report: misses grouped by pattern (same merchant, document type, wrong account), and from Logfire, which tools each agent called and how often.
+2. **Pick one weakness** and propose the smallest change in the table that should fix it.
+3. **Build it in a worktree** with tests, following `docs/agents.md`.
+4. **Prove it** (below). A change that fails is dropped, and the attempt goes in the report so it isn't tried again.
+5. **Open a PR** with the before/after table, the cost change, and what was added or deleted. You merge it or not.
+
+**Proving it.**
+- **Held-out months.** Fixes are worked out on older months and judged on the latest 3, which the fix never sees while it's being built. This keeps fixes from memorising your history.
+- **No regressions.** A change can't get cases wrong that the old version got right, unless it gains clearly more than it loses, and the PR lists them.
+- **The whole month, for structural changes.** Adding, deleting, merging or splitting an agent changes what flows between steps. Those changes must also pass a **month replay**: ingest, routing, extraction and classification of a held-out month end to end, scored on the final posted rows. Edits inside one agent need only that agent's eval.
+- **Deleting needs the replay too.** Removing an agent or tool must leave the month replay's score unchanged or better, at lower cost or with less code.
+- **Re-pick the model.** After a change lands, the model sweep runs again for the agents it touched.
+
+### Keep the suggestion from now on
+`raw_transactions` gains `ai_account_code`, `ai_confidence` and `ai_model`, written once when the classifier (or history match) suggests an account and never overwritten. Your edits keep writing `suggested_account_code`. From then on, the share of rows where `ai_account_code` = the posted account is the classifier's live accuracy, per model, with no replay needed. This is the one change that touches the app, and it's small enough to ship first.
+
+## Steps
+
+Each step is one PR.
+
+0. **Keep the AI's suggestion.** Migration adding the three columns, written in `classify.py`. Tests: a suggestion is recorded once; editing the account leaves it.
+1. **Harness and classifier eval.** `evals/build.py` (classifier cases from the local DB, month by month), `evals/classifier.py`, `evals/run.py`. A baseline report for Haiku. Needs close step 0a (scrubbing).
+2. **Model sweep for the classifier.** `evals/models.py` with the approved providers' catalog and prices. Screen, then confirm, then pick the cheapest model that meets the best score. Add the per-agent model map. Check that staging's classify results match the eval.
+3. **Router and extractor evals, and the month replay.** Cases from the originals folder (the same one the scrub coverage check uses). Sweep models for each. Add the end-to-end month replay that structural changes are judged by.
+4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
+5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
+
+## How we'll know it works
+
+- One command prints, per agent, each model's accuracy, cost and time over the replayed months.
+- Each agent runs on the cheapest model that meets the best score, and staging matches what the eval predicted.
+- At least one fix found by `improve-agents` is merged and improves the held-out months. At least one of those fixes is structural: an agent, skill or tool added or deleted.
+- After step 0, the classifier's accuracy for any month is a single query.
+
+## Order with the close workflow
+
+Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first, since evals send a lot of real data to models; then evals steps 0–2, which then measure close steps 5a and 5b instead of a by-hand count on staging.
+
+## Left to do
+
+- [ ] 0. Keep the AI's suggestion
+- [ ] 1. Harness and classifier eval (after close 0a)
+- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
+- [ ] 3. Router and extractor evals, month replay
+- [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
+- [ ] 5. Reconciliation analyzer eval (optional)

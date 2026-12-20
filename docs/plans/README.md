@@ -9,8 +9,10 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
+| [Close workflow](close-workflow.md) | In progress (0a #61, 0b #62) |
+| [Agent evals](agent-evals.md) | Backlog |
 
-Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
+Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
 Order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](document-storage.md)).
 
@@ -79,4 +81,25 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 
 Not scheduled.
 
-- Decide whether `PII_IDENTITY_TERMS` and APNs stay. `PII_IDENTITY_TERMS` is set on staging and local but not on prod.
+- Decide whether APNs stays. `PII_IDENTITY_TERMS` is replaced by detection plus a private-terms table in the [close workflow](close-workflow.md) plan (step 0).
+
+**Close workflow** ([plan](close-workflow.md))
+- [ ] 0a. Detection rules, coverage check clean on real documents
+- [ ] 0b. Private terms table and learning, on staging and prod
+- [ ] 1. Dead code
+- [ ] 2. Two statuses
+- [ ] 3. Services flush, callers commit
+- [ ] 4. The workflow
+- [ ] 5a. History match in code
+- [ ] 5b. Classifier with history tools and skill
+- [ ] 5c. Statement balances, `account_documents`, automatic analysis
+- [ ] 6. One close interface
+- [ ] 7. Docs, staging, prod
+
+**Agent evals** ([plan](agent-evals.md)), after close 0a
+- [ ] 0. Keep the AI's suggestion
+- [ ] 1. Harness and classifier eval
+- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
+- [ ] 3. Router and extractor evals, month replay
+- [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
+- [ ] 5. Reconciliation analyzer eval (optional)
