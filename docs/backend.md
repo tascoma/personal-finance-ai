@@ -152,7 +152,7 @@ expire_on_commit=False)`. `app/dependencies/db.py`:
 
 ```python
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """Yield one session per request. Call `await db.commit()` to save changes."""
+    """Yield one session per request. Services flush; the route handler calls `await db.commit()` once to save changes."""
     async with SessionLocal() as session:
         yield session
 
@@ -162,6 +162,13 @@ DbSession = Annotated[AsyncSession, Depends(get_db)]
 ```
 
 - **Every route gets its session from `DbSession`.** Nothing in a request opens `SessionLocal` itself.
+- **One request, one transaction.** Services flush; the route commits once, after every service call has
+  succeeded. If anything raises, the session closes without committing and nothing is saved. A step that
+  has to keep part of its work (ingest saving each document as it goes) commits per unit and uses a
+  savepoint (`async with db.begin_nested():`) so a failure undoes only that unit.
+- **Remove stored files after the commit.** A service that deletes rows with files behind them returns the
+  storage keys; the route commits, then removes the files. A failed commit then never leaves a row pointing
+  at a missing file.
 - **Open `SessionLocal` only for work that outlives the request**, such as a background task sending push
   notifications, because the request's session is closed by then.
 - **Keep `DATABASE_URL` a plain `postgresql://` URL** and add the async driver in code, so `psql` and other
@@ -185,10 +192,22 @@ async def existing_period(period_id: uuid.UUID, db: DbSession) -> Period:
 
 
 ExistingPeriod = Annotated[Period, Depends(existing_period)]
+
+
+async def open_period(period: Annotated[Period, Depends(existing_period)]) -> Period:
+    """The period, refused with a 400 if it's closed: a closed period can't be changed."""
+    if period.status == "closed":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Period is closed; reopen it to make changes")
+    return period
+
+
+OpenPeriod = Annotated[Period, Depends(open_period)]
 ```
 
 - **Load a path resource in a dependency** (`ExistingPeriod`, webapp's `ExistingSession`) when several routes
   need it. The 404 then happens before the handler, and before a streaming response starts.
+- **Guards are dependencies too.** Every route that changes a period's data takes `OpenPeriod` (or
+  `dependencies=[Depends(open_period)]` when it doesn't need the row). Services don't check the status.
 - **Auth is a dependency too**: `CurrentUserId` verifies the bearer token. Put it on the router
   (`dependencies=[Depends(get_current_user_id)]`) when every route needs it, or take `user_id: CurrentUserId`
   when the handler uses the id.
@@ -205,12 +224,13 @@ async def create_account(db: DbSession, body: AccountCreate) -> AccountRead:
         account = await account_service.create_account(db, body)
     except account_service.AccountExistsError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await db.commit()
     return AccountRead.model_validate(account)
 ```
 
 - **One service call per handler.** A handler takes its inputs (`DbSession`, `Existing<Thing>`, the body,
-  query parameters), calls one service function, maps the service's exceptions to `HTTPException`, and
-  returns. No queries, loops or business rules.
+  query parameters), calls one service function, maps the service's exceptions to `HTTPException`, commits
+  if it wrote, and returns. No queries, loops or business rules.
 - **The return annotation is the response model.** Don't also pass `response_model=`; two declarations
   drift apart. Use `response_model=` only when a handler returns something other than what should be sent.
 - **Convert rows in the route**: `AccountRead.model_validate(account)`. The response shape is part of the
@@ -237,7 +257,7 @@ async def create_account(db: AsyncSession, body: AccountCreate) -> Account:
         raise AccountExistsError(f"Account code {body.account_code} already exists")
     account = Account(**body.model_dump())
     db.add(account)
-    await db.commit()
+    await db.flush()
     await db.refresh(account)
     logger.info("Created account %d (%s)", account.account_code, account.account_name)
     return account
@@ -253,7 +273,10 @@ async def create_account(db: AsyncSession, body: AccountCreate) -> Account:
   route choose the status code. Name each one for its case (`AccountExistsError`, `PeriodNotFound`) rather
   than one catch-all per area, so a route can tell a 404 from a 409 by type. (This repo still has some
   catch-alls such as `PeriodError`.) "Not found" may also be a `None` return when the caller expects it.
-- **The service commits.** A write ends with `await db.commit()` in the service, not the route.
+- **The service flushes, the caller commits.** A write ends with `await db.flush()` (and `db.refresh` when
+  the caller needs server defaults), so services compose into one transaction. Only a background task that
+  opens its own session (`apns.notify_user_background`) commits in a service. A failure raises and leaves
+  recording it to the caller: e.g. the parse route rolls back, calls `document.mark_parse_failed`, commits.
 - **Agents run here**: the service builds the prompt and calls `agent.run(prompt,
   model=get_model(AGENT_MODEL))`. See [agents.md](agents.md).
 - **Avoid import cycles** by keeping lookups that agent tools use in their own service module, apart from the
@@ -333,7 +356,7 @@ compare it after: the paths, parameters, request bodies and responses should not
 2. **Dependencies**: empty `dependencies/__init__.py`; give each `get_<thing>_or_404` an `Existing<Thing>`
    alias in its own module.
 3. **Thin routes**: move every query, loop and rule into a service. Grep `app/routes/` for `select(`,
-   `db.execute`, `db.commit` and `db.add`; there should be none left.
+   `db.execute` and `db.add`; there should be none left. `db.commit` belongs in routes (see Database).
 4. **Rows out of services**: services return rows; routes `model_validate`. Only multi-query page services
    still return schemas.
 5. **Route declarations**: drop `response_model=`, add router prefixes.
