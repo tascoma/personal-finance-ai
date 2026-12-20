@@ -443,3 +443,97 @@ async def test_classify_runs_batches_concurrently(session_factory, statement_doc
         await session.commit()
 
     assert count == 60
+
+
+# ── history match ─────────────────────────────────────────────────────────────
+
+
+async def _add_posted_history(session_factory, description: str, account_code: int, month: int = 12) -> None:
+    """A row posted in an earlier period to `account_code`."""
+    async with session_factory() as session:
+        period = await period_service.create_period(session, 2025, month)
+        doc = Document(period_id=period.period_id, document_type="bank_statement",
+                       file_name=f"old-{month}.csv", source_account_code=100101, parse_status="complete")
+        session.add(doc)
+        await session.flush()
+        session.add(RawTransaction(
+            document_id=doc.document_id, period_id=period.period_id, txn_date=date(2025, month, 5),
+            description=description, amount=Decimal("-20.00"), suggested_account_code=account_code,
+            classifier_confidence=Decimal("1.000"), status="posted",
+        ))
+        await session.commit()
+
+
+async def test_classify_matches_history_without_the_model(session_factory, statement_doc, open_period, monkeypatch):
+    await _add_posted_history(session_factory, "GROCERY  STORE #12", 520101)
+    txn = await _add_staged_txn(session_factory, statement_doc, " grocery store #12 ", Decimal("-45.00"))
+    mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[]))
+    stub_agent(monkeypatch, classifier_agent, mock_run)
+
+    async with session_factory() as session:
+        count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    assert count == 1
+    mock_run.assert_not_called()
+    async with session_factory() as session:
+        updated = await session.get(RawTransaction, txn.raw_txn_id)
+    assert updated.suggested_account_code == 520101
+    assert updated.classifier_confidence == Decimal("0.950")
+    assert updated.is_flagged is False
+
+
+async def test_classify_sends_split_history_to_the_model(session_factory, statement_doc, open_period, monkeypatch):
+    await _add_posted_history(session_factory, "VENMO", 520101, month=11)
+    await _add_posted_history(session_factory, "VENMO", 200101, month=12)
+    history_hit = await _add_staged_txn(session_factory, statement_doc, "GROCERY STORE", Decimal("-45.00"))
+    await _add_posted_history(session_factory, "GROCERY STORE", 520101, month=10)
+    split = await _add_staged_txn(session_factory, statement_doc, "VENMO", Decimal("-30.00"))
+    mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
+        TxnSuggestion(id=split.raw_txn_id.hex[:8], account_code=200101, confidence=0.6, reasoning="p2p"),
+    ]))
+    stub_agent(monkeypatch, classifier_agent, mock_run)
+
+    async with session_factory() as session:
+        count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    assert count == 2
+    prompt = mock_run.call_args.args[0]
+    assert "VENMO" in prompt
+    assert "GROCERY STORE" not in prompt
+    async with session_factory() as session:
+        assert (await session.get(RawTransaction, history_hit.raw_txn_id)).classifier_confidence == Decimal("0.950")
+        assert (await session.get(RawTransaction, split.raw_txn_id)).classifier_confidence == Decimal("0.600")
+
+
+async def test_classify_ignores_unposted_history(session_factory, statement_doc, open_period, monkeypatch):
+    # A row staged (not posted) in another period, and one posted in this period, are not history.
+    async with session_factory() as session:
+        other = await period_service.create_period(session, 2025, 12)
+        doc = Document(period_id=other.period_id, document_type="bank_statement",
+                       file_name="old.csv", source_account_code=100101, parse_status="complete")
+        session.add(doc)
+        await session.flush()
+        session.add(RawTransaction(
+            document_id=doc.document_id, period_id=other.period_id, txn_date=date(2025, 12, 5),
+            description="COFFEE", amount=Decimal("-5.00"), suggested_account_code=520101,
+            classifier_confidence=Decimal("0.9"), status="staged",
+        ))
+        session.add(RawTransaction(
+            document_id=statement_doc.document_id, period_id=open_period.period_id, txn_date=date(2026, 1, 2),
+            description="COFFEE", amount=Decimal("-5.00"), suggested_account_code=520101,
+            classifier_confidence=Decimal("1.000"), status="posted",
+        ))
+        await session.commit()
+    txn = await _add_staged_txn(session_factory, statement_doc, "COFFEE", Decimal("-5.00"))
+    mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
+        TxnSuggestion(id=txn.raw_txn_id.hex[:8], account_code=520101, confidence=0.8, reasoning="coffee"),
+    ]))
+    stub_agent(monkeypatch, classifier_agent, mock_run)
+
+    async with session_factory() as session:
+        await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    mock_run.assert_called_once()

@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, classifier_agent
@@ -14,11 +14,14 @@ from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import scrub
 from app.services import term as term_service
+from app.services.parse import normalize_description
 from app.services.scrub import PrivateTerm
 
 logger = logging.getLogger(__name__)
 
 CONFIDENCE_FLAG_THRESHOLD = Decimal("0.7")
+# Above the flag threshold, below the 1.000 a person's own edit writes.
+HISTORY_CONFIDENCE = Decimal("0.95")
 
 
 async def classify_period(
@@ -28,7 +31,9 @@ async def classify_period(
     """Assign suggested account codes to unclassified statement transactions.
 
     Skips paystub-derived rows (already classified in Parse phase), rows with
-    classifier_confidence > 0, and duplicates. Idempotent. Returns count updated.
+    classifier_confidence > 0, and duplicates. A row whose description was
+    posted in other periods, always to one account, gets that account from
+    history; the rest go to the model. Idempotent. Returns count updated.
     """
     txns_result = await db.scalars(
         select(RawTransaction).where(
@@ -54,12 +59,24 @@ async def classify_period(
     all_accounts: Sequence[Account] = accounts_result.all()
     accounts_by_code: dict[int, Account] = {a.account_code: a for a in all_accounts}
 
+    statement_txns = [
+        t for t in candidates
+        if t.document_id in docs_by_id and docs_by_id[t.document_id].document_type != "paystub"
+    ]
+    history = await _history_matches(db, period_id, statement_txns, set(accounts_by_code))
+
+    matched = 0
     txn_inputs: list[TxnInput] = []
     eligible: list[RawTransaction] = []
-    for txn in candidates:
-        doc = docs_by_id.get(txn.document_id)
-        if doc is None or doc.document_type == "paystub":
+    for txn in statement_txns:
+        code = history.get(normalize_description(txn.description))
+        if code is not None:
+            txn.suggested_account_code = code
+            txn.classifier_confidence = HISTORY_CONFIDENCE
+            txn.is_flagged = False
+            matched += 1
             continue
+        doc = docs_by_id[txn.document_id]
         source = accounts_by_code.get(doc.source_account_code) if doc.source_account_code else None
         txn_inputs.append(
             TxnInput(
@@ -72,8 +89,11 @@ async def classify_period(
         )
         eligible.append(txn)
 
+    if matched:
+        logger.info("Matched %d transactions from history in period %s", matched, period_id)
     if not eligible:
-        return 0
+        await db.flush()
+        return matched
 
     coa_table = _build_coa_table(all_accounts)
     keep_terms = [a.account_name for a in all_accounts if a.account_name]
@@ -124,7 +144,7 @@ async def classify_period(
     results = await asyncio.gather(*(run_batch(n, b) for n, b in enumerate(batches, start=1)))
     all_suggestions = [s for batch_suggestions in results for s in batch_suggestions]
 
-    updated = 0
+    updated = matched
     for suggestion in all_suggestions:
         txn = eligible_by_short_id.get(suggestion.id)
         if txn is None:
@@ -147,6 +167,36 @@ async def classify_period(
     await db.flush()
     logger.info("Classified %d transactions in period %s", updated, period_id)
     return updated
+
+
+async def _history_matches(
+    db: AsyncSession,
+    period_id: uuid.UUID,
+    txns: Sequence[RawTransaction],
+    valid_codes: set[int],
+) -> dict[str, int]:
+    """Normalized description → account, for descriptions posted in other periods
+    always to the same account. A description posted to two accounts is left out.
+    """
+    wanted = {normalize_description(t.description) for t in txns}
+    if not wanted:
+        return {}
+    # The SQL twin of `parse.normalize_description`: collapse whitespace, trim, lowercase.
+    normalized = func.lower(
+        func.trim(func.regexp_replace(RawTransaction.description, r"\s+", " ", "g"))
+    )
+    rows = await db.execute(
+        select(normalized, func.min(RawTransaction.suggested_account_code))
+        .where(
+            RawTransaction.status == "posted",
+            RawTransaction.period_id != period_id,
+            RawTransaction.suggested_account_code.is_not(None),
+            normalized.in_(wanted),
+        )
+        .group_by(normalized)
+        .having(func.count(func.distinct(RawTransaction.suggested_account_code)) == 1)
+    )
+    return {desc: code for desc, code in rows.all() if code in valid_codes}
 
 
 def _build_coa_table(accounts: Sequence[Account]) -> str:

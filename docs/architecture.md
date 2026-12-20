@@ -164,7 +164,10 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    investment), `paystub.py`, `mortgage.py` — pull structured line items out
    of the document content.
 3. **`classifier`** — assigns a suggested expense/income account + confidence
-   to each extracted raw transaction.
+   to each extracted raw transaction. Before it runs, code matches history: a
+   row whose description (whitespace and case ignored) was posted in other
+   periods, always to one account, gets that account at confidence 0.95 and
+   never reaches the model.
 4. **`reconciliation`** agent — assists reconciling computed vs. stated
    balances during period close. The only agent with tools: `app/tools/ledger.py`
    reads each gap account's journal lines and unposted statement rows (scrubbed,
