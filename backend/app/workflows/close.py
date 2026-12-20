@@ -25,7 +25,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from fastapi import BackgroundTasks
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
@@ -599,12 +599,19 @@ async def _ingest_step(db: AsyncSession, period: Period) -> CloseStep:
     )
     to_parse = sum(1 for s in statuses if s in ("pending", "in_progress"))
     failed = statuses.count("failed")
-    reason = (
-        f"{_count(failed, 'document')} failed to parse: fix the type or account and reparse, or delete"
-        if failed
-        else None
+    # A month with no documents and no entries hasn't started: it opens here, not on
+    # a later step, and can't be closed by mistake. Entries alone (a month kept by
+    # hand) are enough to go on.
+    started = bool(statuses) or await db.scalar(
+        select(exists().where(JournalEntry.period_id == period.period_id))
     )
-    return _step("ingest", reason, done=not to_parse and not failed)
+    if not started:
+        reason = "Upload this month's statements"
+    elif failed:
+        reason = f"{_count(failed, 'document')} failed to parse: fix the type or account and reparse, or delete"
+    else:
+        reason = None
+    return _step("ingest", reason, done=bool(started) and not to_parse and not failed)
 
 
 async def _review_step(db: AsyncSession, period: Period) -> CloseStep:

@@ -16,7 +16,8 @@ import { useConfirm } from '../hooks/useConfirm'
 import { useRefreshPeriod } from '../hooks/useRefreshPeriod'
 import { useToast } from '../contexts/useToast'
 import { CLOSE_STEPS, canOpen, stepIndex, stepState } from '../utils/closeSteps'
-import { fmtDebitCredit, fmtPeriod } from '../utils/format'
+import { closingEntryRows, rollupRows, type ClosingRow } from '../utils/closing'
+import { fmtDebitCredit, fmtMoney, fmtPeriod } from '../utils/format'
 import type { CloseState, CloseStepKey, ReconcilePageResponse, ReconciliationAnalysis } from '../types'
 
 const TITLES: Record<CloseStepKey, { title: string; sub: string }> = {
@@ -116,7 +117,7 @@ export default function CloseWizardPage() {
       : actionBtn('Reconcile', 'Reconciling…', reconcile.isPending, () => reconcile.mutate()),
     close: canEdit && actionBtn('Close month', 'Closing…', finish.isPending, () => ask({
       title: `Close ${fmtPeriod(period.period_start)}?`,
-      message: 'Posts the closing entries and the equity rollup, and locks the month. You can reopen it later.',
+      message: `${closeResult(reconData)}Posts the closing entries and the equity rollup, and locks the month. You can reopen it later.`,
       confirmLabel: 'Close month',
       onConfirm: () => finish.mutate(),
     }), !!step?.blocked_reason),
@@ -223,30 +224,34 @@ export default function CloseWizardPage() {
 }
 
 /** The entries closing will post: income and expense to the income summary, then the rollup. */
+/** "Net loss of $X goes to net worth. " for the close dialog, or nothing before the preview loads. */
+function closeResult(data?: ReconcilePageResponse): string {
+  if (!data) return ''
+  const net = closeNet(data)
+  return `Net ${net < 0 ? 'loss' : 'income'} of ${fmtMoney(Math.abs(net))} goes to net worth. `
+}
+
+/** Net income (positive) or loss the close rolls into net worth. */
+function closeNet(data: ReconcilePageResponse): number {
+  // Once closing entries are posted (a reopened month), 300103 holds the net.
+  return parseFloat(data.temp_preview.closing_posted ? data.equity_preview.net_income_balance : data.temp_preview.net_income)
+}
+
+/** The entries closing will post, as `close.finish` posts them: one closing entry, then the rollup. */
 function ClosingPreview({ data }: { data?: ReconcilePageResponse }) {
   if (!data) return <p className="muted">Loading…</p>
-  const { temp_preview: t, equity_preview: eq } = data
+  const net = closeNet(data)
   return (
     <div className="stack gap-4">
-      <ClosingEntryCard title="Close income accounts" rows={[
-        ...t.income_accounts.map((a) => ({ name: `${a.account_code} · ${a.account_name}`, debit: a.period_balance, credit: '0' })),
-        { name: 'Income summary', debit: '0', credit: t.total_income },
-      ]} />
-      <ClosingEntryCard title="Close expense accounts" rows={[
-        { name: 'Income summary', debit: t.total_expenses, credit: '0' },
-        ...t.expense_accounts.map((a) => ({ name: `${a.account_code} · ${a.account_name}`, debit: '0', credit: a.period_balance })),
-      ]} />
-      {eq && (
-        <ClosingEntryCard title="Equity rollup: net income to net worth" rows={[
-          { name: 'Income summary', debit: eq.net_income_balance, credit: '0' },
-          { name: 'Prior period net worth', debit: '0', credit: eq.net_income_balance },
-        ]} />
+      <ClosingEntryCard title="Closing entry: income and expense to net income" rows={closingEntryRows(data.temp_preview)} />
+      {net !== 0 && (
+        <ClosingEntryCard title={`Equity rollup: net ${net < 0 ? 'loss' : 'income'} to net worth`} rows={rollupRows(net)} />
       )}
     </div>
   )
 }
 
-function ClosingEntryCard({ title, rows }: { title: string; rows: { name: string; debit: string; credit: string }[] }) {
+function ClosingEntryCard({ title, rows }: { title: string; rows: ClosingRow[] }) {
   return (
     <div className="card">
       <div className="card-hd"><div className="card-title">{title}</div><span className="badge badge--ghost">preview</span></div>

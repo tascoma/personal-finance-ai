@@ -40,6 +40,7 @@ export default function App() {
         {/* Journal and Reconcile are steps of the close now */}
         <Route path="/periods/:periodId/journal" element={<ToClose />} />
         <Route path="/periods/:periodId/reconcile" element={<ToClose />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </ErrorBoundary>
   )
