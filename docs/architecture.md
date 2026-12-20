@@ -174,6 +174,11 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    (history loaded and scrubbed once per run by `services/history.py`), and
    the `classify-transaction` skill gives the order to decide in: history,
    transfers between your own accounts, refunds, then categories.
+   The first suggestion a row gets, from history or the model, is also kept
+   in `ai_account_code`, `ai_confidence` and `ai_model` (`history` or the
+   model name) and never overwritten, so editing the account doesn't erase
+   what the AI said. Posted rows where `ai_account_code` equals the posted
+   account give the classifier's live accuracy.
 4. **`reconciliation`** agent — assists reconciling computed vs. stated
    balances during period close. Its tools: `app/tools/ledger.py`
    reads each gap account's journal lines, unposted statement rows and the

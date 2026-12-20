@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 CONFIDENCE_FLAG_THRESHOLD = Decimal("0.7")
 # Above the flag threshold, below the 1.000 a person's own edit writes.
 HISTORY_CONFIDENCE = Decimal("0.95")
+# `ai_model` for a row matched from history rather than by a model.
+HISTORY_MODEL = "history"
 
 
 async def classify_period(
@@ -74,9 +76,7 @@ async def classify_period(
     for txn in statement_txns:
         code = history.single_account(txn.description)
         if code is not None:
-            txn.suggested_account_code = code
-            txn.classifier_confidence = HISTORY_CONFIDENCE
-            txn.is_flagged = False
+            _suggest(txn, code, HISTORY_CONFIDENCE, HISTORY_MODEL)
             matched += 1
             continue
         doc = docs_by_id[txn.document_id]
@@ -162,15 +162,23 @@ async def classify_period(
             )
             txn.is_flagged = True
             continue
-        confidence = Decimal(str(suggestion.confidence))
-        txn.suggested_account_code = suggestion.account_code
-        txn.classifier_confidence = confidence
-        txn.is_flagged = confidence < CONFIDENCE_FLAG_THRESHOLD
+        _suggest(txn, suggestion.account_code, Decimal(str(suggestion.confidence)), AGENT_MODEL)
         updated += 1
 
     await db.flush()
     logger.info("Classified %d transactions in period %s", updated, period_id)
     return updated
+
+
+def _suggest(txn: RawTransaction, code: int, confidence: Decimal, model: str) -> None:
+    """Set the row's suggestion, and record it as the AI's the first time only."""
+    txn.suggested_account_code = code
+    txn.classifier_confidence = confidence
+    txn.is_flagged = confidence < CONFIDENCE_FLAG_THRESHOLD
+    if txn.ai_account_code is None:
+        txn.ai_account_code = code
+        txn.ai_confidence = confidence
+        txn.ai_model = model
 
 
 def _build_coa_table(accounts: Sequence[Account]) -> str:

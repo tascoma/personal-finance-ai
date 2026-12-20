@@ -49,6 +49,13 @@ class RawTransaction(Base):
     classifier_confidence: Mapped[Decimal | None] = mapped_column(
         Numeric(4, 3), nullable=True
     )
+    # What the classifier (or history match) first suggested, kept when a person
+    # re-categorises the row, so the AI's accuracy can be read from posted rows.
+    ai_account_code: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("accounts.account_code"), nullable=True
+    )
+    ai_confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
+    ai_model: Mapped[str | None] = mapped_column(String, nullable=True)
     is_flagged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     dedup_hash: Mapped[str | None] = mapped_column(String, nullable=True)

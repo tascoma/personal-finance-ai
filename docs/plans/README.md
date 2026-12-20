@@ -10,7 +10,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
 | [Close workflow](close-workflow.md) | On staging (steps 0–6 merged 2026-12-20; a staging close and prod left) |
-| [Agent evals](agent-evals.md) | Backlog |
+| [Agent evals](agent-evals.md) | In progress (step 0 written) |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -99,7 +99,7 @@ Not scheduled.
 - [ ] 7. Docs (#75), a month closed on staging, prod
 
 **Agent evals** ([plan](agent-evals.md)), after close 0a
-- [ ] 0. Keep the AI's suggestion
+- [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [ ] 1. Harness and classifier eval
 - [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
 - [ ] 3. Router and extractor evals, month replay
