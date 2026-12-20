@@ -34,7 +34,7 @@ The URLs are new, so the iOS app needs new builds. PR #45 moved the code (no Doc
    - [x] Prod (2026-12-19): pre-deploy, start command and `/health` set. Build command is still `uv sync --frozen`.
    - [x] Staging (2026-12-19): build command `uv sync --frozen --no-dev && uv run --no-dev alembic upgrade head` (the free plan has no pre-deploy command).
    - [x] Staging: start command `--no-dev` and health check `/api/health` (2026-12-19, Blueprint).
-   - [ ] Prod, at the Supabase Auth release: build command `--no-dev`, start command without `--workers 1`, health check `/api/health` once the new code is live.
+   - [ ] Prod, at the Supabase Auth release: build command `--no-dev`, start command without `--workers 1`, health check `/api/health`. The health check changes in the same sync as the new code: it serves only `/api/health`.
 5. [x] **Deploy triggers:** prod backend and frontend off; staging backend and frontend after CI checks pass (2026-12-19, Blueprint).
 6. [ ] **Prod frontend** build command `npm ci && npm run build` (it's `npm install`), at the Supabase Auth release.
 7. [ ] **iOS:** install new Staging and Release builds.

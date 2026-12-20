@@ -8,7 +8,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Render services](render-services.md) | In progress (Blueprint adopted; prod settings at the auth release, iOS builds left) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
 | [Document storage](document-storage.md) | In progress (deployed; staging check left) |
-| [Supabase Auth](supabase-auth.md) | In progress (backend and web on staging; iOS on `feat/ios-supabase-auth`; prod user, prod Render and release left) |
+| [Supabase Auth](supabase-auth.md) | In progress (staging done, iOS merged in PR #52, prod user added; the prod release is left) |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -30,10 +30,10 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
 - [x] Migrations on deploy: prod pre-deploy command, staging build command
 - [x] Staging backend: start command and `/api/health`
-- [ ] Prod backend, at the auth release: build `--no-dev`, start without `--workers 1`, `/api/health`
+- [ ] Prod backend, at the auth release: build `--no-dev`, start without `--workers 1`, `/api/health` (in `render.yaml` on `chore/prod-auth-release`)
 - [x] Prod backend and frontend: auto-deploy off
 - [x] Staging: deploy after CI passes
-- [ ] Prod frontend build command `npm ci && npm run build`, at the auth release
+- [ ] Prod frontend build command `npm ci && npm run build`, at the auth release (in `render.yaml` on `chore/prod-auth-release`)
 - [ ] iOS: new Staging and Release builds against the new URLs
 
 **Environments** ([plan](environments.md))
@@ -61,7 +61,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 
 **Supabase Auth** ([plan](supabase-auth.md))
 - [x] Staging: sign-ups off, ES256 signing key, one user
-- [ ] Prod: sign-ups off, one user (signing key already ES256)
+- [x] Prod: sign-ups off, one user (signing key already ES256)
 - [x] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
 - [x] Web: `supabase-js`, `LoginPage`, `AuthProvider`; add `frontend/.env.example` and `.env.local`
 - [x] iOS: `supabase-swift`, `AuthModel`, `/api` paths

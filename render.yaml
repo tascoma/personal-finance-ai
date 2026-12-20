@@ -114,17 +114,11 @@ projects:
             branch: main
             rootDir: backend/
             autoDeployTrigger: "off"
-            # Changing the build or start command or the health check redeploys main. Until
-            # the Supabase Auth release (docs/plans/supabase-auth.md), these match what prod
-            # runs today. At that release: build `uv sync --frozen --no-dev`, start without
-            # `--workers 1`, and health check `/api/health` once the new code is live.
-            buildCommand: uv sync --frozen
+            # Changing a command, the health check or a plain variable redeploys main.
+            buildCommand: uv sync --frozen --no-dev
             preDeployCommand: uv run --no-dev alembic upgrade head
-            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-            healthCheckPath: /health
-            # Adding a variable redeploys main, so these join at the Supabase Auth release
-            # (each is the code's default today): SCRUB_BEFORE_LLM "true", LOG_LEVEL INFO,
-            # APNS_BUNDLE_ID com.tascoma.personalfinanceai, APNS_USE_SANDBOX "false".
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT
+            healthCheckPath: /api/health
             envVars:
               - key: DATABASE_URL # prod Supabase project, session pooler (port 5432)
                 sync: false
@@ -134,6 +128,8 @@ projects:
                 sync: false
               - key: PII_IDENTITY_TERMS
                 sync: false
+              - key: SCRUB_BEFORE_LLM
+                value: "true"
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
@@ -146,6 +142,8 @@ projects:
                 sync: false
               - key: STORAGE_SECRET_ACCESS_KEY
                 sync: false
+              - key: LOG_LEVEL
+                value: INFO
               # APNs (iOS push). notify_user() is a no-op until these are set.
               - key: APNS_AUTH_KEY_P8
                 sync: false
@@ -153,6 +151,10 @@ projects:
                 sync: false
               - key: APNS_TEAM_ID
                 sync: false
+              - key: APNS_BUNDLE_ID
+                value: com.tascoma.personalfinanceai
+              - key: APNS_USE_SANDBOX
+                value: "false"
 
           - type: web
             name: personal-finance-ai-frontend-prod
@@ -160,9 +162,7 @@ projects:
             branch: main
             rootDir: frontend/
             autoDeployTrigger: "off"
-            # Changing this rebuilds main. Switch to `npm ci && npm run build` at the
-            # Supabase Auth release.
-            buildCommand: npm install && npm run build
+            buildCommand: npm ci && npm run build
             staticPublishPath: dist
             # Read at build time: Supabase Auth for sign-in (the same project as the backend).
             envVars:
