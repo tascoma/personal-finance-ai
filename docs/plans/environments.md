@@ -38,7 +38,7 @@ The Supabase `stage` branch (`fkolwbrvxvmmcukkxvgy`) goes away.
    - [x] Created in us-west-2, schema at head, RLS on, `anon` and `authenticated` revoked.
    - [x] Copy prod's data in (done 2026-12-19; local `finance` too, all tables md5-identical).
 4. [x] **Render:** both backends' `DATABASE_URL` is their project's session pooler URL (confirmed 2026-12-19); `statement_cache_size=0` removed on `feat/document-storage`.
-5. [ ] **Prod:** migrate to head (prod is at `b1f2a3c4d5e6`, missing `device_tokens`), which the pre-deploy command does once it's set (see [Render services](render-services.md)).
+5. [x] **Prod:** migrated to head by the pre-deploy command when `4a9ad57` was deployed (2026-12-19).
 6. [ ] **Retire the stage branch** (`fkolwbrvxvmmcukkxvgy`) after staging has run on the new project for a few days. Remove its ref from `render.yaml` comments and the docs (`.env.example` is done).
 
 ## Done when
