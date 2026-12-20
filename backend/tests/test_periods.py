@@ -266,12 +266,21 @@ async def test_period_detail_404(client: AsyncClient):
     assert response.status_code == 404
 
 
+async def _start(session_factory, period_id) -> None:
+    """Give the month a parsed document: a month with nothing in it can't close."""
+    async with session_factory() as session:
+        session.add(Document(period_id=period_id, document_type="bank_statement", file_name="bank.csv",
+                             parse_status="complete"))
+        await session.commit()
+
+
 async def test_close_period_via_api(client: AsyncClient, session_factory):
     await client.post("/api/periods", json={"year": 2026, "month": 4})
     async with session_factory() as session:
         period = await session.scalar(select(Period))
 
-    # An empty month has nothing in the way, so it closes straight away.
+    # A month with nothing to post or reconcile closes straight away.
+    await _start(session_factory, period.period_id)
     response = await client.post(f"/api/periods/{period.period_id}/close/finish")
     assert response.status_code == 200
     assert response.json()["period"]["status"] == "closed"
@@ -287,6 +296,7 @@ async def test_closed_period_refuses_edits(client: AsyncClient, session_factory)
     async with session_factory() as session:
         period = await session.scalar(select(Period))
     pid = period.period_id
+    await _start(session_factory, pid)
     await client.post(f"/api/periods/{pid}/close/finish")
 
     any_id = "00000000-0000-0000-0000-000000000000"
@@ -365,6 +375,7 @@ async def test_reopen_period_via_api(client: AsyncClient, session_factory):
     async with session_factory() as session:
         period = await session.scalar(select(Period))
     pid = period.period_id
+    await _start(session_factory, pid)
 
     await client.post(f"/api/periods/{pid}/close/finish")
 

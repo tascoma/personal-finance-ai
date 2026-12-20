@@ -7,6 +7,10 @@ one request.
 
 from __future__ import annotations
 
+import uuid
+from datetime import date
+from decimal import Decimal
+
 from pydantic import BaseModel
 
 from app.schemas.account import AccountRead
@@ -163,8 +167,22 @@ class PeriodDetailResponse(BaseModel):
 # ── Ledger ────────────────────────────────────────────────────────────────────
 
 
+class PostedRow(BaseModel):
+    """A statement or paystub row an entry posted, with the account it went to."""
+
+    raw_txn_id: uuid.UUID
+    txn_date: date
+    description: str
+    amount: Decimal
+    suggested_account_code: int | None
+
+    model_config = {"from_attributes": True}
+
+
 class JournalEntryWithLines(JournalEntryRead):
     lines: list[JournalLineRead]
+    # The rows behind a system-posted entry (empty for entries typed by hand).
+    transactions: list[PostedRow] = []
 
 
 class LedgerResponse(BaseModel):

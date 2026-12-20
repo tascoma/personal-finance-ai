@@ -10,7 +10,8 @@ way, so nothing about the close's progress is stored. Each step is one function:
   review     no function: the user edits through the transaction endpoints
   post       post approved transactions to the journal
   balances   save stated balances (`save_balances`)
-  reconcile  run reconciliation, clear investment gaps with unrealized G/L entries
+  reconcile  run reconciliation; investment gaps are proposed as market adjustments,
+             posted only once the user approves them (`post_market_adjustments`)
   close      closing entries, equity rollup and `closed`, in one transaction (`finish`)
 
 Ingest commits per document, so one bad file doesn't undo the others; every other
@@ -22,10 +23,11 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Sequence
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from fastapi import BackgroundTasks
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
@@ -39,7 +41,14 @@ from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
 from app.schemas.api_responses import StatedBalanceItem
-from app.schemas.close import CloseState, CloseStep, StepKey, SuggestedBalance
+from app.schemas.close import (
+    CloseState,
+    CloseStep,
+    MarketAdjustment,
+    MarketReview,
+    StepKey,
+    SuggestedBalance,
+)
 from app.schemas.period import PeriodRead
 from app.services import apns as apns_service
 from app.services import classify as classify_service
@@ -599,12 +608,19 @@ async def _ingest_step(db: AsyncSession, period: Period) -> CloseStep:
     )
     to_parse = sum(1 for s in statuses if s in ("pending", "in_progress"))
     failed = statuses.count("failed")
-    reason = (
-        f"{_count(failed, 'document')} failed to parse: fix the type or account and reparse, or delete"
-        if failed
-        else None
+    # A month with no documents and no entries hasn't started: it opens here, not on
+    # a later step, and can't be closed by mistake. Entries alone (a month kept by
+    # hand) are enough to go on.
+    started = bool(statuses) or await db.scalar(
+        select(exists().where(JournalEntry.period_id == period.period_id))
     )
-    return _step("ingest", reason, done=not to_parse and not failed)
+    if not started:
+        reason = "Upload this month's statements"
+    elif failed:
+        reason = f"{_count(failed, 'document')} failed to parse: fix the type or account and reparse, or delete"
+    else:
+        reason = None
+    return _step("ingest", reason, done=bool(started) and not to_parse and not failed)
 
 
 async def _review_step(db: AsyncSession, period: Period) -> CloseStep:
@@ -633,16 +649,19 @@ async def _balances_step(db: AsyncSession, period: Period) -> CloseStep:
     return _step("balances", reason, done=not missing)
 
 
-async def _reconcile_step(db: AsyncSession, period: Period, balances_done: bool) -> CloseStep:
+async def _reconcile_step(
+    db: AsyncSession, period: Period, balances_done: bool
+) -> tuple[CloseStep, MarketReview | None]:
+    """The reconcile step, and the market adjustments waiting for approval, if any."""
     if not balances_done:
-        return _step("reconcile", "Enter every stated balance first", done=False)
+        return _step("reconcile", "Enter every stated balance first", done=False), None
     live = await recon_service.compute_account_balances(db, period)
     rows = list(
         await db.scalars(select(Reconciliation).where(Reconciliation.period_id == period.period_id))
     )
     if not rows:
         # No balance accounts at all means nothing to reconcile.
-        return _step("reconcile", None, done=not live)
+        return _step("reconcile", None, done=not live), None
     # Compare the last run with the data now: a run is only current if nothing it
     # checked has changed since, deletions included.
     current = {r.account_code for r in rows} == set(live) and all(
@@ -651,12 +670,33 @@ async def _reconcile_step(db: AsyncSession, period: Period, balances_done: bool)
         for r in rows
     )
     if not current:
-        return _step("reconcile", None, done=False)
+        return _step("reconcile", None, done=False), None
     gaps = [r for r in rows if r.status != "reconciled"]
-    names = ", ".join(
-        f"{live[r.account_code]['account_name']} ({r.account_code})" for r in gaps
-    )
-    return _step("reconcile", f"Gaps on {names}", done=not gaps)
+    market = [r for r in gaps if live[r.account_code]["is_investment"]]
+    others = [f"{live[r.account_code]['account_name']} ({r.account_code})" for r in gaps if r not in market]
+    parts = [f"Gaps on {', '.join(others)}"] if others else []
+    if market:
+        parts.append(f"{'review' if others else 'Review'} {_count(len(market), 'market adjustment')}")
+    step = _step("reconcile", "; ".join(parts), done=not gaps)
+    return step, await _market_review(db, period, market, others, live) if market else None
+
+
+async def _market_review(
+    db: AsyncSession, period: Period, market: list[Reconciliation], others: list[str], live: dict
+) -> MarketReview:
+    """Each investment gap as the month's whole market movement: the gap plus whatever
+    market adjustment is already posted, which approving replaces."""
+    posted = await recon_service.market_entries(db, period.period_id, [r.account_code for r in market])
+    adjustments = []
+    for r in market:
+        already = sum((amount for _, amount in posted.get(r.account_code, [])), Decimal("0"))
+        adjustments.append(MarketAdjustment(
+            account_code=r.account_code,
+            account_name=live[r.account_code]["account_name"],
+            amount=r.gap + already,
+            already_posted=already,
+        ))
+    return MarketReview(adjustments=adjustments, other_gaps=others)
 
 
 async def _statement_balances(db: AsyncSession, period: Period) -> dict[int, SuggestedBalance]:
@@ -735,16 +775,18 @@ async def _suggested_balances(db: AsyncSession, period: Period) -> list[Suggeste
 async def get_state(db: AsyncSession, period: Period) -> CloseState:
     """Which step the month is on and what is in the way, worked out from its data."""
     closed = period.status == "closed"
+    market_review = None
     if closed:
         steps = [_step(key, None, done=True) for key in STEP_NAMES]
     else:
         balances = await _balances_step(db, period)
+        reconcile_step, market_review = await _reconcile_step(db, period, balances.done)
         steps = [
             await _ingest_step(db, period),
             await _review_step(db, period),
             await _post_step(db, period),
             balances,
-            await _reconcile_step(db, period, balances.done),
+            reconcile_step,
         ]
         first_open = next((s for s in steps if not s.done), None)
         steps.append(
@@ -755,6 +797,7 @@ async def get_state(db: AsyncSession, period: Period) -> CloseState:
         current_step=next((s.key for s in steps if not s.done), "close"),
         steps=steps,
         suggested_balances=[] if closed else await _suggested_balances(db, period),
+        market_review=market_review,
     )
 
 
@@ -764,6 +807,38 @@ async def get_state(db: AsyncSession, period: Period) -> CloseState:
 async def post(db: AsyncSession, period: Period) -> None:
     """Post approved transactions. A row that can't post stays approved; `get_state` says why."""
     await journal_service.post_period(db, period.period_id)
+    await db.commit()
+
+
+async def recategorize(db: AsyncSession, period: Period, raw_txn_id: uuid.UUID, account_code: int) -> None:
+    """Move a posted row to another account, from the Post step.
+
+    The row's entry is unposted, the row gets the new account, and the entry's rows
+    are posted again: all of them, or nothing changes. For a paystub that rebuilds
+    the whole paycheck's entry, as the Post step would.
+    """
+    txn = await db.get(RawTransaction, raw_txn_id)
+    if txn is None or txn.period_id != period.period_id:
+        raise CloseError("Transaction not found")
+    if txn.status != "posted" or txn.journal_entry_id is None:
+        raise CloseError("Only a posted transaction can be changed here; change it in Review")
+    if txn.suggested_account_code == account_code:
+        return
+    entry_id = txn.journal_entry_id
+    rows = set(await db.scalars(select(RawTransaction.raw_txn_id).where(RawTransaction.journal_entry_id == entry_id)))
+    try:
+        await journal_service.delete_entry(db, entry_id, period.period_id)
+        await transaction_service.update_account(db, period.period_id, raw_txn_id, account_code)
+        await journal_service.post_period(db, period.period_id, only=rows)
+        unposted = await db.scalar(
+            select(func.count()).where(RawTransaction.raw_txn_id.in_(rows), RawTransaction.status != "posted")
+        )
+        if unposted:
+            _, problems = await journal_service.posting_status(db, period.period_id, only=rows)
+            raise CloseError(f"Can't post with that account: {'; '.join(problems) or 'the entry would not post'}")
+    except (CloseError, transaction_service.TransactionError, journal_service.JournalError) as exc:
+        await db.rollback()
+        raise CloseError(str(exc)) from exc
     await db.commit()
 
 
@@ -781,37 +856,78 @@ async def reconcile(
     background_tasks: BackgroundTasks | None = None,
     user_id: uuid.UUID | None = None,
 ) -> ReconciliationAnalysis | None:
-    """Reconcile, and clear each investment gap with an unrealized G/L entry, in one transaction.
+    """Reconcile, and save the run.
 
-    A gap on an investment or retirement account is market movement, so it's posted
-    rather than reported. When every account ties out, the user's devices are told
-    the month can close; when gaps remain, the reconciliation agent explains them.
-    Returns its analysis, or None when there's nothing to explain or it failed.
+    A gap on an investment or retirement account is most likely market movement, but
+    nothing is posted for it here: `get_state` proposes it as a market adjustment and
+    the user approves it (`post_market_adjustments`), after fixing any misplaced row
+    that the gap might really be. When every account ties out, the user's devices are
+    told the month can close; when other accounts have gaps, the reconciliation agent
+    explains them. Returns its analysis, or None when there's nothing to explain or it failed.
     """
     balances_step = await _balances_step(db, period)
     if not balances_step.done:
         raise CloseError(balances_step.blocked_reason)
     try:
         rows, balances = await recon_service.run_reconciliation(db, period.period_id)
-        for row in rows:
-            if row.status != "reconciled" and balances[row.account_code]["is_investment"]:
-                await recon_service.post_unrealized_gl(db, period, row)
     except recon_service.ReconciliationError as exc:
         await db.rollback()
         raise CloseError(str(exc)) from exc
-    clean = all(r.status == "reconciled" for r in rows)
     await db.commit()
+    gaps = [r for r in rows if r.status != "reconciled"]
 
-    if not clean:
+    if any(not balances[r.account_code]["is_investment"] for r in gaps):
         try:
             return await recon_service.analyze_gaps(db, period)
         except AgentError:
             # The reconciliation is saved; the user can run the analysis again.
             logger.warning("Analysis after reconcile failed for period %s", period.period_id)
             return None
+    if not gaps:
+        _notify_ready(period, background_tasks, user_id)
+    return None
 
+
+async def post_market_adjustments(
+    db: AsyncSession,
+    period: Period,
+    account_codes: list[int],
+    background_tasks: BackgroundTasks | None = None,
+    user_id: uuid.UUID | None = None,
+) -> None:
+    """Post the market adjustments the user approved, in one transaction.
+
+    Each approved account gets one unrealized G/L entry for the month's whole market
+    movement: any market adjustment already posted on it this month is removed first,
+    so fixing a row and approving again corrects the amount instead of stacking a
+    second entry.
+    """
+    _, review = await _reconcile_step(db, period, (await _balances_step(db, period)).done)
+    if review is None:
+        raise CloseError("No market adjustments to approve: reconcile first")
+    proposed = {a.account_code for a in review.adjustments}
+    unknown = sorted(set(account_codes) - proposed)
+    if not account_codes or unknown:
+        raise CloseError(f"No market adjustment proposed for {', '.join(map(str, unknown)) or 'any account'}")
+    try:
+        for entries in (await recon_service.market_entries(db, period.period_id, account_codes)).values():
+            for entry_id, _ in entries:
+                await journal_service.delete_entry(db, entry_id, period.period_id)
+        rows, _ = await recon_service.run_reconciliation(db, period.period_id)
+        for row in rows:
+            if row.account_code in account_codes and row.status != "reconciled":
+                await recon_service.post_unrealized_gl(db, period, row)
+    except (recon_service.ReconciliationError, journal_service.JournalError) as exc:
+        await db.rollback()
+        raise CloseError(str(exc)) from exc
+    await db.commit()
+    if all(r.status == "reconciled" for r in rows):
+        _notify_ready(period, background_tasks, user_id)
+
+
+def _notify_ready(period: Period, background_tasks: BackgroundTasks | None, user_id: uuid.UUID | None) -> None:
+    """Tell the user's devices the month can close, without the response waiting on APNs."""
     if background_tasks is not None and user_id is not None:
-        # Background-scheduled so the response doesn't wait on APNs.
         background_tasks.add_task(
             apns_service.notify_user_background,
             user_id,
@@ -819,7 +935,6 @@ async def reconcile(
             body=f"Period {period.period_start:%b %Y} is ready to close.",
             extra={"period_id": str(period.period_id), "kind": "period_ready_to_close"},
         )
-    return None
 
 
 async def finish(db: AsyncSession, period: Period) -> None:

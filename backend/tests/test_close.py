@@ -795,6 +795,13 @@ async def test_state_starts_on_ingest_and_moves_through_review_and_post(
     assert _steps(state)["close"].blocked_reason == "Finish review first"
 
 
+async def test_a_month_with_no_documents_starts_on_ingest(session_factory, open_period):
+    state = await _state(session_factory, open_period.period_id)
+    assert state.current_step == "ingest"
+    assert not _steps(state)["ingest"].done
+    assert _steps(state)["ingest"].blocked_reason == "Upload this month's statements"
+
+
 async def test_failed_document_blocks_ingest(session_factory, open_period):
     await _doc(session_factory, open_period, parse_status="failed")
     steps = _steps(await _state(session_factory, open_period.period_id))
@@ -939,30 +946,124 @@ async def test_reconcile_refuses_until_every_balance_is_stated(client, session_f
         assert (await session.scalars(select(Reconciliation))).all() == []
 
 
-async def test_reconcile_clears_investment_gaps_and_pushes_when_clean(
-    client, session_factory, open_period, monkeypatch
-):
+def _capture_pushes(monkeypatch) -> list[dict]:
     sent: list[dict] = []
 
     async def fake_notify(user_id, **kwargs):
         sent.append(kwargs)
 
     monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    return sent
+
+
+async def _market_lines(factory) -> set[tuple]:
+    async with factory() as session:
+        lines = (await session.scalars(select(JournalLine))).all()
+    return {(line.account_code, line.debit_amount, line.credit_amount) for line in lines}
+
+
+async def test_reconcile_proposes_market_adjustments_and_posts_nothing(
+    client, session_factory, open_period, monkeypatch
+):
+    sent = _capture_pushes(monkeypatch)
+    agent = AsyncMock(return_value=ANALYSIS)
+    stub_agent(monkeypatch, reconciliation_agent, agent)
+    await _doc(session_factory, open_period)  # a month with nothing in it can't close
     await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
 
     response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
-    assert response.status_code == 200
-    reconcile = next(s for s in response.json()["steps"] if s["key"] == "reconcile")
-    assert reconcile["done"] is True
-    assert response.json()["current_step"] == "close"
-    assert [p["extra"]["kind"] for p in sent] == ["period_ready_to_close"]
 
-    async with session_factory() as session:
-        lines = (await session.scalars(select(JournalLine))).all()
-    assert {(line.account_code, line.debit_amount, line.credit_amount) for line in lines} == {
+    assert response.status_code == 200
+    body = response.json()
+    reconcile = next(s for s in body["steps"] if s["key"] == "reconcile")
+    assert reconcile["done"] is False
+    assert reconcile["blocked_reason"] == "Review 1 market adjustment"
+    assert body["market_review"] == {
+        "adjustments": [{"account_code": 110101, "account_name": "Brokerage", "amount": "250.00", "already_posted": "0"}],
+        "other_gaps": [],
+    }
+    assert await _market_lines(session_factory) == set()
+    assert sent == []
+    agent.assert_not_awaited()  # market movement alone needs no explaining
+
+
+async def test_approving_a_market_adjustment_posts_it_and_pushes_when_clean(
+    client, session_factory, open_period, monkeypatch
+):
+    sent = _capture_pushes(monkeypatch)
+    await _doc(session_factory, open_period)
+    await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
+    await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/market-adjustments", json={"account_codes": [110101]}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["current_step"] == "close"
+    assert response.json()["market_review"] is None
+    assert await _market_lines(session_factory) == {
         (110101, Decimal("250.00"), Decimal("0")),
         (410103, Decimal("0"), Decimal("250.00")),
     }
+    assert [p["extra"]["kind"] for p in sent] == ["period_ready_to_close"]
+
+
+async def test_market_adjustments_wait_while_another_account_has_a_gap(
+    client, session_factory, open_period, monkeypatch
+):
+    stub_agent(monkeypatch, reconciliation_agent, AsyncMock(return_value=ANALYSIS))
+    await _doc(session_factory, open_period)
+    # The HSA case: a contribution on the cash account instead of the investment one.
+    await _balances(client, open_period, {100101: "-147.00", 200101: "0", 110101: "147.00"})
+
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+
+    reconcile = next(s for s in response.json()["steps"] if s["key"] == "reconcile")
+    assert reconcile["blocked_reason"] == "Gaps on Checking (100101); review 1 market adjustment"
+    assert response.json()["market_review"]["other_gaps"] == ["Checking (100101)"]
+    assert response.json()["analysis"] is not None
+    assert await _market_lines(session_factory) == set()
+
+
+async def _entries(factory) -> list[JournalEntry]:
+    async with factory() as session:
+        return list((await session.scalars(select(JournalEntry))).all())
+
+
+async def test_approving_again_replaces_the_earlier_market_adjustment(client, session_factory, open_period):
+    await _doc(session_factory, open_period)
+    await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
+    await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+    await client.post(f"/api/periods/{open_period.period_id}/close/market-adjustments", json={"account_codes": [110101]})
+
+    # The stated balance was wrong (or a row was fixed): the month's movement is 400.
+    await _balances(client, open_period, {110101: "400.00"})
+    state = (await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")).json()
+    assert state["market_review"]["adjustments"][0]["amount"] == "400.00"
+    assert state["market_review"]["adjustments"][0]["already_posted"] == "250.00"
+
+    await client.post(f"/api/periods/{open_period.period_id}/close/market-adjustments", json={"account_codes": [110101]})
+
+    assert await _market_lines(session_factory) == {
+        (110101, Decimal("400.00"), Decimal("0")),
+        (410103, Decimal("0"), Decimal("400.00")),
+    }
+    assert len(await _entries(session_factory)) == 1
+
+
+async def test_market_adjustments_refuse_an_account_not_proposed(client, session_factory, open_period):
+    await _doc(session_factory, open_period)
+    await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
+    await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/market-adjustments", json={"account_codes": [100101]}
+    )
+
+    assert response.status_code == 400
+    assert "No market adjustment proposed for 100101" in response.json()["detail"]
+    assert await _market_lines(session_factory) == set()
 
 
 async def test_reconcile_gap_names_the_account_and_sends_no_push(
@@ -974,6 +1075,7 @@ async def test_reconcile_gap_names_the_account_and_sends_no_push(
         sent.append(kwargs)
 
     monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    await _doc(session_factory, open_period)  # a month with nothing in it can't close
     await _balances(client, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
 
     response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
@@ -1129,3 +1231,99 @@ async def test_reconcile_keeps_its_rows_when_the_agent_fails(session_factory, op
         rows = (await session.scalars(select(Reconciliation))).all()
     assert {r.account_code: r.status for r in rows}[100101] != "reconciled"
     assert len(rows) >= 3
+
+
+# ── changing a posted row's account from the Post step ───────────────────────
+
+
+async def _paycheck(factory, period) -> tuple[Document, list[uuid.UUID]]:
+    """A paystub with an earning and a deduction on one pay date, approved."""
+    async with factory() as session:
+        doc = Document(period_id=period.period_id, document_type="paystub", file_name="stub.pdf",
+                       source_account_code=100101, parse_status="complete")
+        session.add(doc)
+        await session.flush()
+        rows = [
+            RawTransaction(document_id=doc.document_id, period_id=period.period_id, txn_date=date(2026, 1, 15),
+                           description=desc, amount=Decimal(amount), suggested_account_code=code,
+                           classifier_confidence=Decimal("1.000"), status="approved")
+            for desc, amount, code in [("REGULAR EARNING", "100.00", 400101), ("HSA CONTR", "-20.00", 520101)]
+        ]
+        session.add_all(rows)
+        await session.commit()
+        return doc, [r.raw_txn_id for r in rows]
+
+
+async def _entries(factory) -> list[JournalEntry]:
+    async with factory() as session:
+        return list((await session.scalars(select(JournalEntry))).all())
+
+
+async def test_recategorize_reposts_the_whole_paycheck(client, session_factory, open_period):
+    _, (earning, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+    [before] = await _entries(session_factory)
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(hsa), "account_code": 110101},
+    )
+
+    assert response.status_code == 200
+    assert next(s for s in response.json()["steps"] if s["key"] == "post")["done"] is True
+    [after] = await _entries(session_factory)
+    assert after.entry_id != before.entry_id
+    async with session_factory() as session:
+        rows = {t.raw_txn_id: t for t in (await session.scalars(select(RawTransaction))).all()}
+        lines = {ln.account_code: ln for ln in (await session.scalars(select(JournalLine))).all()}
+    assert {t.status for t in rows.values()} == {"posted"}
+    assert {t.journal_entry_id for t in rows.values()} == {after.entry_id}
+    assert rows[hsa].suggested_account_code == 110101
+    assert rows[hsa].classifier_confidence == Decimal("1.000")
+    assert set(lines) == {400101, 110101, 100101}
+    assert lines[110101].debit_amount == Decimal("20.00")
+    assert lines[100101].debit_amount == Decimal("80.00")
+
+
+async def test_recategorize_refuses_an_unknown_account_and_changes_nothing(client, session_factory, open_period):
+    _, (_, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+    [before] = await _entries(session_factory)
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(hsa), "account_code": 999999},
+    )
+
+    assert response.status_code == 400
+    assert "Unknown account 999999" in response.json()["detail"]
+    [after] = await _entries(session_factory)
+    assert after.entry_id == before.entry_id
+    async with session_factory() as session:
+        row = await session.get(RawTransaction, hsa)
+    assert (row.status, row.suggested_account_code, row.journal_entry_id) == ("posted", 520101, before.entry_id)
+
+
+async def test_recategorize_refuses_a_row_that_is_not_posted(client, session_factory, open_period):
+    doc = await _doc(session_factory, open_period)
+    await _txn(session_factory, open_period, doc, status="approved")
+    async with session_factory() as session:
+        txn = await session.scalar(select(RawTransaction))
+
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/close/recategorize",
+        json={"raw_txn_id": str(txn.raw_txn_id), "account_code": 110101},
+    )
+
+    assert response.status_code == 400
+    assert "change it in Review" in response.json()["detail"]
+
+
+async def test_journal_page_lists_each_entrys_rows(client, session_factory, open_period):
+    _, (earning, hsa) = await _paycheck(session_factory, open_period)
+    await client.post(f"/api/periods/{open_period.period_id}/close/post")
+
+    response = await client.get(f"/api/periods/{open_period.period_id}/journal")
+
+    [entry] = response.json()["entries"]
+    assert {t["raw_txn_id"] for t in entry["transactions"]} == {str(earning), str(hsa)}

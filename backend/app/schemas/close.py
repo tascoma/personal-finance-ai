@@ -30,6 +30,28 @@ class SuggestedBalance(BaseModel):
     source: Literal["statement", "carried_forward"]
 
 
+class MarketAdjustment(BaseModel):
+    """An investment account's market movement for the month, for the user to approve."""
+
+    account_code: int
+    account_name: str
+    # The whole month's movement (positive = gain) and how much of it is already posted:
+    # approving replaces what's posted with one entry for `amount`.
+    amount: Decimal
+    already_posted: Decimal
+
+
+class MarketReview(BaseModel):
+    adjustments: list[MarketAdjustment]
+    # Other accounts with gaps. A misplaced row (a contribution posted to the wrong
+    # account) shows up there and in an investment gap at once, so fix these first.
+    other_gaps: list[str]
+
+
+class MarketAdjustmentsRequest(BaseModel):
+    account_codes: list[int]
+
+
 class CloseState(BaseModel):
     period: PeriodRead
     # The first step that isn't done; "close" once the period is closed.
@@ -39,9 +61,16 @@ class CloseState(BaseModel):
     # Why accounts still have gaps, from the reconcile step that just ran. Not stored:
     # only the reconcile response carries it, and /reconcile/analyze runs it again.
     analysis: ReconciliationAnalysisSchema | None = None
+    # Investment gaps from the current reconciliation, waiting for approval.
+    market_review: MarketReview | None = None
 
 
 class IngestRequest(BaseModel):
     # Parse this one document again with its current type and source account, skipping
     # the router. Omit to ingest every pending document.
     document_id: uuid.UUID | None = None
+
+
+class RecategorizeRequest(BaseModel):
+    raw_txn_id: uuid.UUID
+    account_code: int

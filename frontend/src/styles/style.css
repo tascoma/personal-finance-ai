@@ -935,6 +935,12 @@ select.inp { cursor: pointer; appearance: none; padding-right: 32px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  /* The step's action (Post, Save balances, Continue) stays in view under a long list. */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg-1);
+  border-radius: 0 0 var(--r) var(--r);
 }
 
 /* ── Misc ──────────────────────────────────────────────────── */

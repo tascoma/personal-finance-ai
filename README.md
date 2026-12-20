@@ -210,7 +210,7 @@ Check the suggested accounts, change any that are wrong, and approve or reject e
 
 ### 3. Post
 
-Post the approved transactions to the general ledger as double-entry journal entries, and add manual entries if needed. Rows that can't post are listed with the reason.
+Post the approved transactions to the general ledger as double-entry journal entries, and add manual entries if needed. Rows that can't post are listed with the reason. To fix a posted row's account, open **Change accounts** on its entry: the entry is posted again with the change (for a paystub, the whole paycheck), or nothing changes and you see why.
 
 ### 4. Balances
 
@@ -218,7 +218,7 @@ Enter month-end stated balances. Balances a statement printed (a bank export's r
 
 ### 5. Reconcile
 
-Compare book balances with stated balances. Unrealized gains and losses on investment accounts are posted for you. When gaps remain, the AI reconciliation analyzer runs on its own and lists likely causes (missing or unparsed statements, unposted rows, duplicates, timing differences); post adjusting entries where needed and reconcile again.
+Compare book balances with stated balances. A gap on an investment account is proposed as a market adjustment (unrealized gain or loss) under **Market adjustments to review**, and nothing is posted until you approve it. While another account has a gap, the card warns you and selects nothing, because a misplaced row (a contribution posted to the wrong account) shows up in both places: fix it, reconcile again, then approve. Approving again later replaces the month's earlier market entry instead of adding a second one. When a non-investment account has a gap, the AI reconciliation analyzer runs on its own and lists likely causes (missing or unparsed statements, unposted rows, duplicates, timing differences); post adjusting entries where needed and reconcile again.
 
 ### 6. Close
 

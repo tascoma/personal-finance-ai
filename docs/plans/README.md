@@ -9,8 +9,8 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
-| [Close workflow](close-workflow.md) | On staging (steps 0–6 merged 2026-12-20; a staging close and prod left) |
-| [Agent evals](agent-evals.md) | In progress (step 0 written) |
+| [Close workflow](close-workflow.md) | Done (on prod 2026-12-20) |
+| [Agent evals](agent-evals.md) | In progress (step 0 on prod 2026-12-20) |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -96,7 +96,7 @@ Not scheduled.
 - [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; measure to do)
 - [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; measure to do)
 - [x] 6. One close interface (#74, staging 2026-12-20; browser check to do)
-- [ ] 7. Docs (#75), a month closed on staging, prod
+- [x] 7. Docs (#75), a month closed on staging, prod (2026-12-20)
 
 **Agent evals** ([plan](agent-evals.md)), after close 0a
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)

@@ -40,6 +40,7 @@ from app.schemas.api_responses import (
     JournalEntryWithLines,
     JournalPageResponse,
     ManualJournalEntryCreate,
+    PostedRow,
 )
 from app.schemas.document import DocumentRead
 from app.schemas.journal import JournalEntryRead, JournalLineRead
@@ -164,23 +165,23 @@ _Built = tuple[JournalEntry, list[JournalLine], list[RawTransaction]]
 
 
 async def _build_period_entries(
-    db: AsyncSession, period_id: uuid.UUID
+    db: AsyncSession, period_id: uuid.UUID, only: set[uuid.UUID] | None = None
 ) -> tuple[list[_Built], list[str]]:
-    """Build the entries for every approved, unposted transaction, without adding them.
+    """Build the entries for every approved, unposted transaction (or just those in
+    `only`), without adding them.
 
     Returns (entries, problems): each entry with the transactions it posts, and one
     message per transaction or document that can't post (no source account, no
     category, an unbalanced paystub). Those rows stay approved.
     """
-    txns_result = await db.scalars(
-        select(RawTransaction)
-        .where(
-            RawTransaction.period_id == period_id,
-            RawTransaction.status == "approved",
-            RawTransaction.is_duplicate.is_(False),
-        )
-        .order_by(RawTransaction.document_id, RawTransaction.txn_date)
+    query = select(RawTransaction).where(
+        RawTransaction.period_id == period_id,
+        RawTransaction.status == "approved",
+        RawTransaction.is_duplicate.is_(False),
     )
+    if only is not None:
+        query = query.where(RawTransaction.raw_txn_id.in_(only))
+    txns_result = await db.scalars(query.order_by(RawTransaction.document_id, RawTransaction.txn_date))
     approved: Sequence[RawTransaction] = txns_result.all()
     if not approved:
         return [], []
@@ -248,19 +249,23 @@ async def _build_period_entries(
     return built, problems
 
 
-async def posting_status(db: AsyncSession, period_id: uuid.UUID) -> tuple[int, list[str]]:
+async def posting_status(
+    db: AsyncSession, period_id: uuid.UUID, only: set[uuid.UUID] | None = None
+) -> tuple[int, list[str]]:
     """(entries ready to post, why the rest can't), without posting anything."""
-    built, problems = await _build_period_entries(db, period_id)
+    built, problems = await _build_period_entries(db, period_id, only)
     return len(built), problems
 
 
-async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
-    """Post all approved transactions for the period as journal entries.
+async def post_period(
+    db: AsyncSession, period_id: uuid.UUID, only: set[uuid.UUID] | None = None
+) -> int:
+    """Post the period's approved transactions (or just those in `only`) as journal entries.
 
     Returns the number of JournalEntry records created. Rows that can't post
     (see `posting_status`) stay approved.
     """
-    built, problems = await _build_period_entries(db, period_id)
+    built, problems = await _build_period_entries(db, period_id, only)
     for problem in problems:
         logger.warning("Not posted in period %s: %s", period_id, problem)
     for entry, lines, txns in built:
@@ -536,10 +541,13 @@ def _build_single_paystub_entry(
     return entry, lines
 
 
-def _build_entry_with_lines(entry: JournalEntry, lines_by_entry: dict) -> JournalEntryWithLines:
+def _build_entry_with_lines(
+    entry: JournalEntry, lines_by_entry: dict, rows_by_entry: dict | None = None
+) -> JournalEntryWithLines:
     entry_lines = [JournalLineRead.model_validate(ln) for ln in lines_by_entry.get(entry.entry_id, [])]
+    rows = [PostedRow.model_validate(t) for t in (rows_by_entry or {}).get(entry.entry_id, [])]
     base = JournalEntryRead.model_validate(entry).model_dump()
-    return JournalEntryWithLines(**base, lines=entry_lines)
+    return JournalEntryWithLines(**base, lines=entry_lines, transactions=rows)
 
 
 async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
@@ -581,6 +589,15 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
     for line in lines_result.all():
         lines_by_entry[line.entry_id].append(line)
 
+    # The rows each posted entry came from, so the Post step can change their accounts.
+    rows_by_entry: dict = defaultdict(list)
+    for row in await db.scalars(
+        select(RawTransaction)
+        .where(RawTransaction.period_id == period_id, RawTransaction.status == "posted")
+        .order_by(RawTransaction.txn_date, RawTransaction.created_at)
+    ):
+        rows_by_entry[row.journal_entry_id].append(row)
+
     staged = list(staged_result.all())
     has_unclassified = any(
         t.classifier_confidence == Decimal("0") and not t.is_duplicate for t in staged
@@ -602,7 +619,7 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
         accounts=[AccountRead.model_validate(a) for a in accounts],
         staged=[RawTransactionRead.model_validate(t) for t in staged],
         approved=[RawTransactionRead.model_validate(t) for t in approved_result.all()],
-        entries=[_build_entry_with_lines(e, lines_by_entry) for e in entries_result.all()],
+        entries=[_build_entry_with_lines(e, lines_by_entry, rows_by_entry) for e in entries_result.all()],
         has_unclassified=has_unclassified,
         documents=[DocumentRead.model_validate(d) for d in all_docs],
         docs_missing_source=[DocumentRead.model_validate(d) for d in docs_missing_source],

@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** in progress. Step 0 (keep the AI's suggestion) is written; steps 1–5 are next. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; steps 1–5 are next. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
