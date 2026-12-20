@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link, useNavigationType, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { fetchLedger } from '../api/ledger'
 import Layout from '../components/Layout'
@@ -20,8 +20,17 @@ export default function LedgerPage() {
   const toggle = (id: string) => setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }))
 
   const [searchParams, setSearchParams] = useSearchParams()
-  // The filter lives in ?q=, so links from global search fill the box.
-  const filter = searchParams.get('q') ?? ''
+  // The box keeps its own state so typing stays instant (the router updates the URL in a
+  // transition), and mirrors it to ?q=. It takes a new ?q= only from a navigation, such as a
+  // link from global search, not from its own replace writes.
+  const q = searchParams.get('q') ?? ''
+  const navigationType = useNavigationType()
+  const [filter, setFilter] = useState(q)
+  const [prevQ, setPrevQ] = useState(q)
+  if (q !== prevQ) {
+    setPrevQ(q)
+    if (navigationType !== 'REPLACE') setFilter(q)
+  }
 
   const term = filter.trim().toLowerCase()
   const accounts = data?.accounts_by_code ?? {}
@@ -80,6 +89,7 @@ export default function LedgerPage() {
             value={filter}
             onChange={(e) => {
               const v = e.target.value
+              setFilter(v)
               setSearchParams(v ? { q: v } : {}, { replace: true })
             }}
           />
@@ -92,7 +102,7 @@ export default function LedgerPage() {
             <button
               className="icon-btn"
               aria-label="Clear filter"
-              onClick={() => setSearchParams({}, { replace: true })}
+              onClick={() => { setFilter(''); setSearchParams({}, { replace: true }) }}
             >
               <SvgIcon name="x" size={14} />
             </button>
