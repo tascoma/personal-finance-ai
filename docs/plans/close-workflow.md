@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** on staging. Steps 0–6 are in `main` (#61–#74, merged 2026-12-20) and deployed to staging at `c07b4f2`, migration `bac4841f9b88` included; prod still runs step 3. What's left is step 7: the staging checks below (each step's "Still to do"), then prod by hand. The Logfire baseline for 4b was skipped: the chain was merged in one go, so ingest's speed can't be compared with a run before 4b.
+**Status:** done. Steps 0–7 are in `main` (#61–#76) and on prod since 2026-12-20 (`493a577`, migration `bac4841f9b88`). November 2026 was closed again from its original files on staging and matched prod (see step 7). The fixes it turned up are in the follow-up PRs listed there.
 
 ## Goal
 
@@ -249,7 +249,9 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
    - **Still to do:** close a month in the browser on staging (step 7).
 7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
    - **Docs done** (#75): architecture, backend and agents were updated in the PR for each step; this PR rewrites the README's close walk-through for the six wizard steps and the ingest stream.
-   - **Still to do:** close a month end to end on staging, with the checks in each step's "Still to do" and in "How we'll know it works". Then deploy the prod backend (its pre-deploy runs migration `bac4841f9b88`) and frontend by hand, and check prod.
+   - **Staging close, 2026-12-20.** November 2026 was deleted on staging, created again, and closed from its four original files through the wizard. Against prod's November: all 19 stated balances, every balance sheet account's change and net income (a loss of $3,178.66) match to the cent. 8 rows landed in a different expense category, netting to zero (5 small Walmart charges Groceries vs Dining, where prod itself was inconsistent; 2 Topgolf Entertainment vs Hobbies; 1 bar Dining vs Alcohol). The card payment now posts from the card statement instead of a manual entry. 20 of 74 bank and card rows were changed by hand; history matches can't be told apart from the model's 0.95 until agent evals step 0 ships. Only the mortgage statement supplied a balance.
+   - **Prod, 2026-12-20.** Backend and frontend deployed by hand at `493a577`; pre-deploy applied `bac4841f9b88`; `/api/health` 200; the wizard loads a closed month.
+   - **Found on the way, fixed after:** an empty month opened on Balances with Documents, Review and Post done; the closing preview hid negative amounts and showed a zero rollup before closing; unknown URLs rendered a blank page; the step's action button sat under long lists; and a posted entry's account couldn't be changed from the Post step.
 
 ## How we'll know it works
 
@@ -274,4 +276,4 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; measure to do)
 - [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; measure to do)
 - [x] 6. One close interface (#74, staging 2026-12-20; browser check to do)
-- [ ] 7. Docs (#75), a month closed on staging, prod
+- [x] 7. Docs (#75), a month closed on staging, prod (2026-12-20)

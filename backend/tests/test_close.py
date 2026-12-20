@@ -795,6 +795,13 @@ async def test_state_starts_on_ingest_and_moves_through_review_and_post(
     assert _steps(state)["close"].blocked_reason == "Finish review first"
 
 
+async def test_a_month_with_no_documents_starts_on_ingest(session_factory, open_period):
+    state = await _state(session_factory, open_period.period_id)
+    assert state.current_step == "ingest"
+    assert not _steps(state)["ingest"].done
+    assert _steps(state)["ingest"].blocked_reason == "Upload this month's statements"
+
+
 async def test_failed_document_blocks_ingest(session_factory, open_period):
     await _doc(session_factory, open_period, parse_status="failed")
     steps = _steps(await _state(session_factory, open_period.period_id))
@@ -948,6 +955,7 @@ async def test_reconcile_clears_investment_gaps_and_pushes_when_clean(
         sent.append(kwargs)
 
     monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    await _doc(session_factory, open_period)  # a month with nothing in it can't close
     await _balances(client, open_period, {100101: "0", 200101: "0", 110101: "250.00"})
 
     response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
@@ -974,6 +982,7 @@ async def test_reconcile_gap_names_the_account_and_sends_no_push(
         sent.append(kwargs)
 
     monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+    await _doc(session_factory, open_period)  # a month with nothing in it can't close
     await _balances(client, open_period, {100101: "12.00", 200101: "0", 110101: "0"})
 
     response = await client.post(f"/api/periods/{open_period.period_id}/close/reconcile")
