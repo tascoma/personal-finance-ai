@@ -220,7 +220,7 @@ async def test_delete_document_cascades_to_parsed_data(
     client: AsyncClient, session_factory, open_period
 ):
     """Deleting a parsed (and posted) document must cascade through
-    raw_transactions, review_queue entries, and journal_entries/lines."""
+    raw_transactions and journal_entries/lines."""
     import uuid
     from datetime import date
     from decimal import Decimal
@@ -228,7 +228,6 @@ async def test_delete_document_cascades_to_parsed_data(
     from app.models.account import Account
     from app.models.journal import JournalEntry, JournalLine
     from app.models.raw_transaction import RawTransaction
-    from app.models.review_queue import ReviewQueue
 
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
@@ -280,12 +279,6 @@ async def test_delete_document_cascades_to_parsed_data(
             status="posted",
             journal_entry_id=entry_id,
         ))
-        await session.flush()
-        session.add(ReviewQueue(
-            period_id=period_id,
-            raw_txn_id=raw_id,
-            review_type="unclassified",
-        ))
         await session.commit()
 
     response = await client.delete(
@@ -296,6 +289,5 @@ async def test_delete_document_cascades_to_parsed_data(
     async with session_factory() as session:
         assert await session.scalar(select(Document)) is None
         assert await session.scalar(select(RawTransaction)) is None
-        assert await session.scalar(select(ReviewQueue)) is None
         assert await session.scalar(select(JournalEntry)) is None
         assert await session.scalar(select(JournalLine)) is None

@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback } from 'react'
 import { useParams, Link, useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchPeriodDetail, updatePeriodStatus, stepBackPeriod, reopenPeriod, deletePeriod, orchestrateParse, saveBalances } from '../api/periods'
+import { fetchPeriodDetail, updatePeriodStatus, stepBackPeriod, reopenPeriod, deletePeriod, orchestrateParseStream, saveBalances } from '../api/periods'
 import { deleteDocument, parseDocument, unpostDocument, setDocumentSourceAccount, uploadDocument } from '../api/documents'
 import { addManualTransactions, clearAllTransactions } from '../api/transactions'
 import Layout from '../components/Layout'
@@ -19,7 +19,9 @@ import { useToast } from '../contexts/useToast'
 import JournalPage from './JournalPage'
 import ReconcilePage from './ReconcilePage'
 import { fmtPeriod, fmtStatus } from '../utils/format'
-import type { OrchestrationResult, StatedBalanceItem } from '../types'
+import type { StatedBalanceItem } from '../types'
+
+type ParseSummary = { parsed: number; failed: number; needs_review: number }
 
 type Tab = 'documents' | 'journal' | 'balances' | 'reconcile' | 'lifecycle'
 
@@ -53,7 +55,7 @@ export default function PeriodDetailPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [balances, setBalances] = useState<Record<number, string>>({})
   const [balancesInitialized, setBalancesInitialized] = useState(false)
-  const [orchestrationResult, setOrchestrationResult] = useState<OrchestrationResult | null>(null)
+  const [orchestrationResult, setOrchestrationResult] = useState<ParseSummary | null>(null)
   const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [txnRows, setTxnRows] = useState([{ date: '', desc: '', amount: '', acct: '' }])
 
@@ -154,7 +156,16 @@ export default function PeriodDetailPage() {
     onSuccess: invalidate,
   })
   const parseAll = useMutation({
-    mutationFn: () => orchestrateParse(periodId!),
+    mutationFn: async (): Promise<ParseSummary> => {
+      let summary: ParseSummary = { parsed: 0, failed: 0, needs_review: 0 }
+      for await (const ev of orchestrateParseStream(periodId!)) {
+        if (ev.event === 'error') throw new Error(ev.message ?? 'Parsing failed')
+        if (ev.event === 'complete') {
+          summary = { parsed: ev.parsed ?? 0, failed: ev.failed ?? 0, needs_review: ev.needs_review ?? 0 }
+        }
+      }
+      return summary
+    },
     onSuccess: (result) => { setOrchestrationResult(result); invalidate() },
     onError: (e: Error) => setError(e.message),
   })
@@ -387,26 +398,6 @@ export default function PeriodDetailPage() {
                     <div className="card-sub">{orchestrationResult.parsed} parsed · {orchestrationResult.failed} failed{orchestrationResult.needs_review > 0 ? ` · ${orchestrationResult.needs_review} need review` : ''}</div>
                   </div>
                   <button className="btn btn-ghost btn-sm" onClick={() => setOrchestrationResult(null)}>Dismiss</button>
-                </div>
-                <div className="tbl-scroll">
-                  <table className="tbl">
-                    <thead><tr><th>File</th><th>Type</th><th>Source Account</th><th>Status</th></tr></thead>
-                    <tbody>
-                      {orchestrationResult.steps.map((s) => (
-                        <tr key={s.document_id}>
-                          <td style={{ fontSize: 13 }}>{s.file_name}</td>
-                          <td className="muted" style={{ fontSize: 12.5 }}>
-                            <div>{s.resolved_type.replace(/_/g, ' ')}</div>
-                            {s.type_reason && <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>{s.type_reason}</div>}
-                          </td>
-                          <td className="muted" style={{ fontSize: 12.5 }}>
-                            {s.resolved_account_name ? `${s.resolved_source_account_code} · ${s.resolved_account_name}` : <span className="muted">— unresolved —</span>}
-                          </td>
-                          <td><StatusBadge status={s.status} /></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
                 </div>
               </div>
             )}

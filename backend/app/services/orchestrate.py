@@ -17,9 +17,8 @@ The flow:
 
 Per-step failures are caught so a single bad file doesn't abort the rest.
 
-`orchestrate_parse_stream` is the canonical implementation — an async generator
-that yields SSE-compatible progress dicts throughout execution.
-`orchestrate_parse` is a thin wrapper that collects the final result.
+`orchestrate_parse_stream` is an async generator that yields SSE-compatible
+progress dicts throughout execution.
 """
 
 import logging
@@ -34,7 +33,6 @@ from app.agents.models import AGENT_MODEL, AgentError, get_model
 from app.agents.router import AccountChoice, DocumentDigest, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
-from app.schemas.orchestrate import OrchestrationResult
 from app.services import classify as classify_service
 from app.services import parse as parse_service
 from app.services import scrub
@@ -441,26 +439,3 @@ async def orchestrate_parse_stream(
         "classifier_ran": any_classifier_requested and parsed > 0,
         "classifier_updated": classifier_updated,
     }
-
-
-async def orchestrate_parse(
-    db: AsyncSession,
-    period_id: uuid.UUID,
-) -> OrchestrationResult:
-    """Non-streaming wrapper around orchestrate_parse_stream.
-
-    Runs the generator to completion and returns the final OrchestrationResult.
-    Any exception raised inside the generator propagates to the caller.
-    """
-    complete_event: dict = {}
-    async for event in orchestrate_parse_stream(db, period_id):
-        if event["event"] == "complete":
-            complete_event = event
-    return OrchestrationResult(
-        period_id=period_id,
-        parsed=complete_event.get("parsed", 0),
-        failed=complete_event.get("failed", 0),
-        needs_review=complete_event.get("needs_review", 0),
-        classifier_ran=complete_event.get("classifier_ran", False),
-        classifier_updated=complete_event.get("classifier_updated", 0),
-    )

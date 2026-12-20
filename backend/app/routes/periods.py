@@ -5,18 +5,15 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
-from app.agents.models import AgentError
 from app.dependencies.auth import CurrentUserId, get_current_user_id
 from app.dependencies.db import DbSession
 from app.dependencies.period import ExistingPeriod
 from app.schemas.api_responses import (
     OperationResult,
-    ParseResult,
     PeriodDetailResponse,
     StatedBalanceItem,
     StatusUpdateRequest,
 )
-from app.schemas.orchestrate import OrchestrationResult
 from app.schemas.period import PeriodCreate, PeriodRead
 from app.services import apns as apns_service
 from app.services import orchestrate as orchestrate_service
@@ -126,40 +123,6 @@ async def delete_period(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info("Deleted period %s", period_id)
     return OperationResult(ok=True)
-
-
-@router.post("/{period_id}/parse")
-async def parse_all_documents(
-    db: DbSession,
-    period_id: uuid.UUID,
-) -> ParseResult:
-    return await period_service.parse_all_documents(db, period_id)
-
-
-@router.post("/{period_id}/orchestrate-parse")
-async def orchestrate_parse_documents(
-    db: DbSession,
-    period_id: uuid.UUID,
-) -> OrchestrationResult:
-    try:
-        result = await orchestrate_service.orchestrate_parse(db, period_id)
-    except AgentError as exc:
-        logger.exception("Orchestrator agent failed for period %s", period_id)
-        raise HTTPException(status_code=502, detail="Orchestration agent failed") from exc
-    except Exception as exc:
-        logger.exception("Unexpected error orchestrating period %s", period_id)
-        raise HTTPException(
-            status_code=500, detail="Unexpected error during orchestration"
-        ) from exc
-    logger.info(
-        "Orchestrated parse for period %s: %d parsed, %d failed, %d need review, classifier_ran=%s",
-        period_id,
-        result.parsed,
-        result.failed,
-        result.needs_review,
-        result.classifier_ran,
-    )
-    return result
 
 
 @router.post("/{period_id}/orchestrate-parse/stream")

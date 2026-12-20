@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.models.review_queue import ReviewQueue
 from app.schemas.api_responses import ManualTransactionBatch
 from app.services import document as document_service
 
@@ -101,11 +100,10 @@ async def set_status(
 
 
 async def reject_transaction(db: AsyncSession, period_id: uuid.UUID, txn_id: uuid.UUID) -> bool:
-    """Delete one transaction and its review-queue rows. False if it is not in the period."""
+    """Delete one transaction. False if it is not in the period."""
     txn = await _get_in_period(db, period_id, txn_id)
     if txn is None:
         return False
-    await db.execute(delete(ReviewQueue).where(ReviewQueue.raw_txn_id == txn_id))
     await db.delete(txn)
     await db.commit()
     logger.info("Rejected transaction %s in period %s", txn_id, period_id)
@@ -151,7 +149,6 @@ async def _delete_by_status(db: AsyncSession, period_id: uuid.UUID, statuses: li
     )
     ids = ids_result.all()
     if ids:
-        await db.execute(delete(ReviewQueue).where(ReviewQueue.raw_txn_id.in_(ids)))
         await db.execute(delete(RawTransaction).where(RawTransaction.raw_txn_id.in_(ids)))
         await db.commit()
     return len(ids)

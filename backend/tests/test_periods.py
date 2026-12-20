@@ -13,7 +13,6 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
-from app.models.review_queue import ReviewQueue
 from app.models.stated_balance import StatedBalance
 from app.services import period as period_service
 
@@ -152,11 +151,6 @@ async def test_delete_period_removes_all_children(session_factory):
             status="reconciled",
         )
         session.add(recon)
-
-        review = ReviewQueue(
-            period_id=pid, raw_txn_id=txn.raw_txn_id, review_type="ambiguous",
-        )
-        session.add(review)
         await session.commit()
 
         await period_service.delete_period(session, pid)
@@ -169,7 +163,6 @@ async def test_delete_period_removes_all_children(session_factory):
         assert await session.scalar(select(func.count()).select_from(JournalLine).where(JournalLine.entry_id == entry.entry_id)) == 0
         assert await session.scalar(select(func.count()).select_from(StatedBalance).where(StatedBalance.period_id == pid)) == 0
         assert await session.scalar(select(func.count()).select_from(Reconciliation).where(Reconciliation.period_id == pid)) == 0
-        assert await session.scalar(select(func.count()).select_from(ReviewQueue).where(ReviewQueue.period_id == pid)) == 0
 
 
 async def test_next_status_progression():

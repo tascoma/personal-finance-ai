@@ -328,11 +328,6 @@ class CountResult(BaseModel):
     count: int
 
 
-class ParseResult(BaseModel):
-    parsed: int
-    errors: list[str]
-
-
 class StatusUpdateRequest(BaseModel):
     new_status: PeriodStatus
 

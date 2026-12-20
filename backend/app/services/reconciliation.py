@@ -210,67 +210,6 @@ async def run_reconciliation(
     return recon_rows, balances
 
 
-async def create_unrealized_gl_entry(
-    db: AsyncSession,
-    period_id: uuid.UUID,
-    account_code: int,
-    gap: Decimal,
-) -> None:
-    """Post an Unrealized Market Gain/Loss adjusting entry for an investment account.
-
-    gap = stated_balance - computed_balance:
-      gap > 0 → market gained: Debit investment, Credit 410103
-      gap < 0 → market lost:   Debit 410103,    Credit investment
-    """
-    if gap == _ZERO:
-        raise ReconciliationError("Gap is zero; no adjusting entry needed")
-
-    acct = await db.get(Account, account_code)
-    if acct is None:
-        raise ReconciliationError(f"Account {account_code} not found")
-    if acct.sub_category not in _INVESTMENT_SUBCATEGORIES:
-        raise ReconciliationError(
-            f"Account {account_code} ({acct.sub_category!r}) is not an investment account"
-        )
-
-    gl_acct = await db.get(Account, UNREALIZED_GL_ACCOUNT)
-    if gl_acct is None:
-        raise ReconciliationError(
-            f"Unrealized G/L account {UNREALIZED_GL_ACCOUNT} not found in Chart of Accounts"
-        )
-
-    period = await db.get(Period, period_id)
-    if period is None:
-        raise ReconciliationError(f"Period {period_id} not found")
-
-    abs_gap = abs(gap)
-    if gap > _ZERO:
-        memo = "Unrealized market gain"
-        lines: list[tuple[int, Decimal, Decimal, str | None]] = [
-            (account_code,          abs_gap, _ZERO,   memo),
-            (UNREALIZED_GL_ACCOUNT, _ZERO,   abs_gap, memo),
-        ]
-    else:
-        memo = "Unrealized market loss"
-        lines = [
-            (UNREALIZED_GL_ACCOUNT, abs_gap, _ZERO,   memo),
-            (account_code,          _ZERO,   abs_gap, memo),
-        ]
-
-    await journal_service.create_manual_entry(
-        db,
-        period_id=period_id,
-        entry_date=period.period_end,
-        description="Unrealized market gain/loss adjustment",
-        source_type="adjusting",
-        lines=lines,
-    )
-    logger.info(
-        "Posted unrealized G/L entry for account %d, gap=%s, period=%s",
-        account_code, gap, period_id,
-    )
-
-
 async def post_unrealized_gl_targeted(
     db: AsyncSession,
     period_id: uuid.UUID,
@@ -278,8 +217,7 @@ async def post_unrealized_gl_targeted(
 ) -> None:
     """Post unrealized G/L and close the reconciliation gap in one commit.
 
-    Replaces the create_unrealized_gl_entry + run_reconciliation pair for the
-    common case of resolving a single investment account gap:
+    Resolves a single investment account gap:
     - Builds the journal entry and lines without committing.
     - Directly patches the one affected Reconciliation row.
     - Issues a single db.commit() (vs. two round trips in the old path).
