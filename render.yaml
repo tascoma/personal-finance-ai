@@ -3,9 +3,9 @@
 # Render Blueprint for the four personal-finance-ai services. Automatic syncing should
 # stay off: changes here reach prod too, so review the plan in Render before applying it.
 #
-# The services were created by hand in Render on 2026-12-19 with these names. Settings
-# made here (routes, headers, health checks) must also be set in the dashboard until a
-# Blueprint is applied.
+# The services were created by hand in Render on 2026-12-19 and adopted by the Blueprint
+# `personal-finance-ai` (exs-dcjj3btbedkc73fqo0c0). Change settings here, not in the
+# dashboard. Auto-sync is off: after merging, plan and approve the sync in Render.
 #
 # `sync: false` means the value is entered in Render and never stored here.
 
@@ -109,15 +109,19 @@ projects:
           - type: web
             name: personal-finance-ai-backend-prod
             runtime: python
-            plan: starter
+            plan: 0.5c-512mb # the current starter instance
             region: oregon
             branch: main
             rootDir: backend/
             autoDeployTrigger: "off"
-            buildCommand: uv sync --frozen --no-dev
+            # Changing the build or start command or the health check redeploys main. Until
+            # the Supabase Auth release (docs/plans/supabase-auth.md), these match what prod
+            # runs today. At that release: build `uv sync --frozen --no-dev`, start without
+            # `--workers 1`, and health check `/api/health` once the new code is live.
+            buildCommand: uv sync --frozen
             preDeployCommand: uv run --no-dev alembic upgrade head
-            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT
-            healthCheckPath: /api/health
+            startCommand: uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+            healthCheckPath: /health
             envVars:
               - key: DATABASE_URL # prod Supabase project, session pooler (port 5432)
                 sync: false
@@ -161,7 +165,9 @@ projects:
             branch: main
             rootDir: frontend/
             autoDeployTrigger: "off"
-            buildCommand: npm ci && npm run build
+            # Changing this rebuilds main. Switch to `npm ci && npm run build` at the
+            # Supabase Auth release.
+            buildCommand: npm install && npm run build
             staticPublishPath: dist
             # Read at build time: Supabase Auth for sign-in (the same project as the backend).
             envVars:
