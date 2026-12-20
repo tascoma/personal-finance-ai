@@ -12,6 +12,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion, classifier_agent
+from app.agents.models import AGENT_MODEL
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
@@ -21,6 +22,7 @@ from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import history as history_service
 from app.services import period as period_service
+from app.services import transaction as transaction_service
 from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
 
@@ -638,3 +640,59 @@ async def test_classifier_loads_the_skill_and_reads_history(session_factory, sta
     assert "AMAZON MKTPL*AB12" in seen[2][0] and "Groceries" in seen[2][0]  # so did the tool result
     async with session_factory() as session:
         assert (await session.get(RawTransaction, txn.raw_txn_id)).suggested_account_code == 520101
+
+
+# ── the AI's own suggestion ───────────────────────────────────────────────────
+
+
+async def test_classify_keeps_the_ai_suggestion_after_a_hand_edit(
+    session_factory, statement_doc, open_period, monkeypatch
+):
+    txn = await _add_staged_txn(session_factory, statement_doc, "GROCERY STORE", Decimal("-45.00"))
+    mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
+        TxnSuggestion(id=txn.raw_txn_id.hex[:8], account_code=520101, confidence=0.8, reasoning="food"),
+    ]))
+    stub_agent(monkeypatch, classifier_agent, mock_run)
+
+    async with session_factory() as session:
+        await classify_service.classify_period(session, open_period.period_id)
+        await transaction_service.update_account(session, open_period.period_id, txn.raw_txn_id, 200101)
+        await session.commit()
+
+    async with session_factory() as session:
+        updated = await session.get(RawTransaction, txn.raw_txn_id)
+    assert updated.suggested_account_code == 200101
+    assert updated.classifier_confidence == Decimal("1.000")
+    assert updated.ai_account_code == 520101
+    assert updated.ai_confidence == Decimal("0.800")
+    assert updated.ai_model == AGENT_MODEL
+
+
+async def test_classify_records_a_history_match_once(session_factory, statement_doc, open_period, monkeypatch):
+    await _add_posted_history(session_factory, "GROCERY STORE", 520101)
+    txn = await _add_staged_txn(session_factory, statement_doc, "GROCERY STORE", Decimal("-45.00"))
+    stub_agent(monkeypatch, classifier_agent, AsyncMock(return_value=ClassifierOutput(suggestions=[])))
+
+    async with session_factory() as session:
+        await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    # Classified again from scratch, now with the model: the first suggestion stays.
+    async with session_factory() as session:
+        row = await session.get(RawTransaction, txn.raw_txn_id)
+        row.classifier_confidence = Decimal("0")
+        row.description = "SOMETHING ELSE"
+        await session.commit()
+    stub_agent(monkeypatch, classifier_agent, AsyncMock(return_value=ClassifierOutput(suggestions=[
+        TxnSuggestion(id=txn.raw_txn_id.hex[:8], account_code=200101, confidence=0.9, reasoning="card"),
+    ])))
+    async with session_factory() as session:
+        await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    async with session_factory() as session:
+        updated = await session.get(RawTransaction, txn.raw_txn_id)
+    assert updated.suggested_account_code == 200101
+    assert updated.ai_account_code == 520101
+    assert updated.ai_confidence == Decimal("0.950")
+    assert updated.ai_model == classify_service.HISTORY_MODEL

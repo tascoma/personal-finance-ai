@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** backlog. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; steps 1–5 are next. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
@@ -102,7 +102,11 @@ A replayed month sees only what existed before it. The classifier's history (clo
 
 Each step is one PR.
 
-0. **Keep the AI's suggestion.** Migration adding the three columns, written in `classify.py`. Tests: a suggestion is recorded once; editing the account leaves it.
+0. **Keep the AI's suggestion.** Migration adding the three columns, written in `classify.py`. Tests: a suggestion is recorded once; editing the account leaves it. Done in migration `fa29f98b9ed4`, with these choices:
+   - **A history match counts as the AI's suggestion**, with `ai_model = 'history'`, so its accuracy can be read apart from the model's.
+   - **Only the classifier's rows.** Paystub rows (mapped in code) and rows you add by hand keep the three columns empty. A code the model invents outside the chart isn't recorded; the row is flagged as before.
+   - **Rows already in the database stay empty.** Their suggestion was overwritten when you edited them, so there's nothing to backfill.
+   - **The accuracy query:** `select ai_model, avg((ai_account_code = suggested_account_code)::int) from raw_transactions where status = 'posted' and ai_account_code is not null group by ai_model`.
 1. **Harness and classifier eval.** `evals/build.py` (classifier cases from the local DB, month by month), `evals/classifier.py`, `evals/run.py`. A baseline report for Haiku. Needs close step 0a (scrubbing).
 2. **Model sweep for the classifier.** `evals/models.py` with the approved providers' catalog and prices. Screen, then confirm, then pick the cheapest model that meets the best score. Add the per-agent model map. Check that staging's classify results match the eval.
 3. **Router and extractor evals, and the month replay.** Cases from the originals folder (the same one the scrub coverage check uses). Sweep models for each. Add the end-to-end month replay that structural changes are judged by.
@@ -122,7 +126,7 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 
 ## Left to do
 
-- [ ] 0. Keep the AI's suggestion
+- [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [ ] 1. Harness and classifier eval (after close 0a)
 - [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
 - [ ] 3. Router and extractor evals, month replay
