@@ -189,7 +189,7 @@ async def run_reconciliation(
             status=status,
         ))
 
-    await db.commit()
+    await db.flush()
 
     # Single SELECT to repopulate the rows with DB-computed columns (gap, run_at)
     # — replaces an N-roundtrip per-row refresh loop.
@@ -210,12 +210,12 @@ async def post_unrealized_gl_targeted(
     period_id: uuid.UUID,
     account_code: int,
 ) -> None:
-    """Post unrealized G/L and close the reconciliation gap in one commit.
+    """Post unrealized G/L and close the reconciliation gap in one transaction.
 
     Resolves a single investment account gap:
-    - Builds the journal entry and lines without committing.
+    - Builds the journal entry and lines without flushing.
     - Directly patches the one affected Reconciliation row.
-    - Issues a single db.commit() (vs. two round trips in the old path).
+    - Issues a single db.flush() (vs. two round trips in the old path).
     """
     acct = await db.get(Account, account_code)
     if acct is None:
@@ -277,7 +277,7 @@ async def post_unrealized_gl_targeted(
     recon_row.computed_balance = recon_row.stated_balance
     recon_row.status = "reconciled"
 
-    await db.commit()
+    await db.flush()
     logger.info(
         "Posted unrealized G/L entry for account %d, gap=%s, period=%s",
         account_code, gap, period_id,

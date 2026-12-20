@@ -46,6 +46,7 @@ async def add_manual_transactions(
         txns = await transaction_service.add_manual_transactions(db, period, body)
     except transaction_service.TransactionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return [RawTransactionRead.model_validate(t) for t in txns]
 
 
@@ -55,7 +56,9 @@ async def approve_transaction(
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
 ) -> RawTransactionRead:
-    return _found(await transaction_service.set_status(db, period_id, txn_id, "approved"))
+    txn = await transaction_service.set_status(db, period_id, txn_id, "approved")
+    await db.commit()
+    return _found(txn)
 
 
 @router.post("/{txn_id}/unapprove", dependencies=[Depends(open_period)])
@@ -64,7 +67,9 @@ async def unapprove_transaction(
     period_id: uuid.UUID,
     txn_id: uuid.UUID,
 ) -> RawTransactionRead:
-    return _found(await transaction_service.set_status(db, period_id, txn_id, "staged"))
+    txn = await transaction_service.set_status(db, period_id, txn_id, "staged")
+    await db.commit()
+    return _found(txn)
 
 
 @router.delete("/{txn_id}", dependencies=[Depends(open_period)])
@@ -75,6 +80,7 @@ async def reject_transaction(
 ) -> OperationResult:
     if not await transaction_service.reject_transaction(db, period_id, txn_id):
         raise HTTPException(status_code=404, detail="Transaction not found")
+    await db.commit()
     return OperationResult(ok=True)
 
 
@@ -83,7 +89,9 @@ async def approve_all_staged(
     db: DbSession,
     period_id: uuid.UUID,
 ) -> CountResult:
-    return CountResult(count=await transaction_service.approve_all_staged(db, period_id))
+    count = await transaction_service.approve_all_staged(db, period_id)
+    await db.commit()
+    return CountResult(count=count)
 
 
 @router.post("/unapprove-all", dependencies=[Depends(open_period)])
@@ -91,7 +99,9 @@ async def unapprove_all(
     db: DbSession,
     period_id: uuid.UUID,
 ) -> CountResult:
-    return CountResult(count=await transaction_service.unapprove_all(db, period_id))
+    count = await transaction_service.unapprove_all(db, period_id)
+    await db.commit()
+    return CountResult(count=count)
 
 
 @router.post("/reject-all-staged", dependencies=[Depends(open_period)])
@@ -99,7 +109,9 @@ async def reject_all_staged(
     db: DbSession,
     period_id: uuid.UUID,
 ) -> CountResult:
-    return CountResult(count=await transaction_service.reject_all_staged(db, period_id))
+    count = await transaction_service.reject_all_staged(db, period_id)
+    await db.commit()
+    return CountResult(count=count)
 
 
 @router.post("/clear-all", dependencies=[Depends(open_period)])
@@ -107,7 +119,9 @@ async def clear_all_transactions(
     db: DbSession,
     period_id: uuid.UUID,
 ) -> CountResult:
-    return CountResult(count=await transaction_service.clear_all_transactions(db, period_id))
+    count = await transaction_service.clear_all_transactions(db, period_id)
+    await db.commit()
+    return CountResult(count=count)
 
 
 @router.patch("/{txn_id}/account", dependencies=[Depends(open_period)])
@@ -118,6 +132,8 @@ async def update_transaction_account(
     body: AccountCodeRequest,
 ) -> RawTransactionRead:
     try:
-        return _found(await transaction_service.update_account(db, period_id, txn_id, body.account_code))
+        txn = await transaction_service.update_account(db, period_id, txn_id, body.account_code)
     except transaction_service.TransactionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return _found(txn)

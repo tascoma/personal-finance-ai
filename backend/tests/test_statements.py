@@ -48,6 +48,7 @@ async def _seed_period_with_entries(session_factory, year: int, month: int):
     """Create a closed period and post a paystub-like + grocery entry."""
     async with session_factory() as session:
         period = await period_service.create_period(session, year, month)
+        await session.commit()
 
     async with session_factory() as session:
         doc_pay = Document(
@@ -86,6 +87,7 @@ async def _seed_period_with_entries(session_factory, year: int, month: int):
 
     async with session_factory() as session:
         await journal_service.post_period(session, period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         p = await session.get(period_service.Period, period.period_id)
@@ -207,6 +209,7 @@ async def test_balance_sheet_pivot_includes_open_seed_period(session_factory):
 
     async with session_factory() as session:
         seed = await period_service.create_period(session, 2026, 3)
+        await session.commit()
 
     # Post an opening-balance adjusting entry to the seed period (leave it open).
     async with session_factory() as session:

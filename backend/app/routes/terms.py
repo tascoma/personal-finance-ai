@@ -23,6 +23,7 @@ async def create_term(db: DbSession, body: TermCreate) -> TermRead:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except term_service.TermExists as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await db.commit()
     return TermRead.from_term(term)
 
 
@@ -30,3 +31,4 @@ async def create_term(db: DbSession, body: TermCreate) -> TermRead:
 async def delete_term(db: DbSession, term_id: uuid.UUID) -> None:
     if not await term_service.delete(db, term_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Term not found")
+    await db.commit()

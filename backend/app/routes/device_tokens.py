@@ -14,6 +14,7 @@ async def register_device_token(
 ) -> DeviceTokenRead:
     """Register or refresh an APNs token for the calling user."""
     token = await device_token_service.register_device_token(db, body, user_id)
+    await db.commit()
     return DeviceTokenRead.model_validate(token)
 
 
@@ -21,3 +22,4 @@ async def register_device_token(
 async def delete_device_token(db: DbSession, apns_token: str, user_id: CurrentUserId) -> None:
     """Drop a token (called by the iOS app on sign-out). Idempotent."""
     await device_token_service.delete_device_token(db, apns_token, user_id)
+    await db.commit()

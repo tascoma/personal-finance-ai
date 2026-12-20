@@ -67,7 +67,7 @@ async def add(db: AsyncSession, raw: str) -> Term:
         raise TermExists("That term is already on the list.")
     term = Term(term=parsed.value, kind=parsed.kind, source="user")
     db.add(term)
-    await db.commit()
+    await db.flush()
     await db.refresh(term)
     return term
 
@@ -77,7 +77,7 @@ async def delete(db: AsyncSession, term_id: uuid.UUID) -> bool:
     if term is None:
         return False
     await db.delete(term)
-    await db.commit()
+    await db.flush()
     return True
 
 

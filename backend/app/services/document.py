@@ -109,7 +109,7 @@ async def save_upload(
     await storage.get_store().write(document.storage_key, bytes(data), upload.content_type)
     db.add(document)
     try:
-        await db.commit()
+        await db.flush()
     except Exception:
         await remove_files([document.storage_key])
         raise
@@ -157,7 +157,7 @@ async def get_or_create_manual_document(
         parse_status="complete",
     )
     db.add(doc)
-    await db.commit()
+    await db.flush()
     await db.refresh(doc)
     logger.info("Created manual document for period %s", period_id)
     return doc
@@ -172,13 +172,18 @@ async def update_source_account(
     if document is None:
         raise DocumentError("Document not found")
     document.source_account_code = source_account_code
-    await db.commit()
+    await db.flush()
     await db.refresh(document)
     logger.info("Updated source account for document %s to %s", document_id, source_account_code)
     return document
 
 
-async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> None:
+async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> list[str]:
+    """Delete the document and everything parsed or posted from it.
+
+    Returns its storage key: the caller removes the file after committing, so a
+    failed commit never leaves a row pointing at a missing file.
+    """
     document = await db.get(Document, document_id)
     if document is None:
         raise DocumentError("Document not found")
@@ -192,10 +197,17 @@ async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> None:
     await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(entry_subq)))
     await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == document_id))
     await db.execute(delete(Document).where(Document.document_id == document_id))
-
-    await db.commit()
-    await remove_files([document.storage_key])
+    await db.flush()
     logger.info("Deleted document %s", document_id)
+    return [document.storage_key]
+
+
+async def mark_parse_failed(db: AsyncSession, document_id: uuid.UUID) -> None:
+    """Record a failed parse. Call after rolling back the parse's own writes."""
+    document = await db.get(Document, document_id)
+    if document is not None:
+        document.parse_status = "failed"
+        await db.flush()
 
 
 async def get_in_period(db: AsyncSession, period_id: uuid.UUID, document_id: uuid.UUID) -> Document | None:

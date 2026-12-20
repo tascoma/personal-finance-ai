@@ -34,6 +34,7 @@ async def run_reconciliation(
         rows, balances = await recon_service.run_reconciliation(db, period.period_id)
     except recon_service.ReconciliationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
 
     # Every account ties out: tell the user's other devices the month can close.
     # Background-scheduled so the response doesn't wait on APNs.
@@ -71,6 +72,7 @@ async def post_unrealized_gl(
         await recon_service.post_unrealized_gl_targeted(db, period.period_id, body.account_code)
     except recon_service.ReconciliationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return await recon_service.build_page(db, period)
 
 
@@ -83,6 +85,7 @@ async def post_closing_entries(
         await recon_service.post_closing_entries(db, period.period_id)
     except recon_service.ReconciliationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return await recon_service.build_page(db, period)
 
 
@@ -95,4 +98,5 @@ async def post_equity_rollup(
         await recon_service.post_equity_rollup(db, period.period_id)
     except recon_service.ReconciliationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return await recon_service.build_page(db, period)

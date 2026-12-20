@@ -141,7 +141,11 @@ async def parse_document(
     db: AsyncSession,
     document_id: uuid.UUID,
 ) -> int:
-    """Parse one Document into RawTransaction rows. Returns row count written."""
+    """Parse one Document into RawTransaction rows. Returns row count written.
+
+    Flushes, never commits. On failure it raises ParseError and leaves the
+    caller to roll back and mark the document failed (`document.mark_parse_failed`).
+    """
     document = await db.get(Document, document_id)
     if document is None:
         raise ParseError("Document not found")
@@ -157,8 +161,6 @@ async def parse_document(
         try:
             line_count = await _post_opening_balances(db, document)
         except ParseError:
-            document.parse_status = "failed"
-            await db.commit()
             raise
         except Exception as exc:
             logger.error(
@@ -166,13 +168,11 @@ async def parse_document(
                 document_id,
                 exc_info=True,
             )
-            document.parse_status = "failed"
-            await db.commit()
             raise ParseError(f"Unexpected parse failure: {exc}") from exc
         document.parse_status = "complete"
         document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
         document.llm_model = None
-        await db.commit()
+        await db.flush()
         logger.info(
             "Posted opening-balance entry for document %s with %d lines",
             document_id,
@@ -191,8 +191,6 @@ async def parse_document(
             transactions=transactions,
         )
     except ParseError:
-        document.parse_status = "failed"
-        await db.commit()
         raise
     except Exception as exc:
         logger.error(
@@ -200,14 +198,12 @@ async def parse_document(
             document_id,
             exc_info=True,
         )
-        document.parse_status = "failed"
-        await db.commit()
         raise ParseError(f"Unexpected parse failure: {exc}") from exc
 
     document.parse_status = "complete"
     document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
     document.llm_model = llm_model
-    await db.commit()
+    await db.flush()
     logger.info(
         "Parsed document %s into %d raw transactions (model=%s)",
         document_id,

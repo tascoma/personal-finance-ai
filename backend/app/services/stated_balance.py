@@ -51,7 +51,7 @@ async def upsert_balance(
         db.add(row)
     else:
         row.stated_balance = stated_balance
-    await db.commit()
+    await db.flush()
     await db.refresh(row)
     return row
 
@@ -64,7 +64,7 @@ async def upsert_balances_batch(
     """Upsert multiple stated balances in a single transaction.
 
     Fetches the period and all existing rows once, mutates in Python,
-    then commits once. Returns the number of rows written.
+    then flushes once. Returns the number of rows written.
     """
     if not balances:
         return 0
@@ -89,7 +89,7 @@ async def upsert_balances_batch(
         else:
             row.stated_balance = amount
 
-    await db.commit()
+    await db.flush()
     return len(balances)
 
 

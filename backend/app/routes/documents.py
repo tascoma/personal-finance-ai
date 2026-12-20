@@ -42,6 +42,11 @@ async def upload_document(
         )
     except document_service.DocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        await db.commit()
+    except Exception:
+        await document_service.remove_files([doc.storage_key])
+        raise
     return DocumentRead.model_validate(doc)
 
 
@@ -52,9 +57,11 @@ async def delete_document(
     document_id: uuid.UUID,
 ) -> OperationResult:
     try:
-        await document_service.delete_document(db, document_id)
+        storage_keys = await document_service.delete_document(db, document_id)
     except document_service.DocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    await document_service.remove_files(storage_keys)
     logger.info("Deleted document %s from period %s", document_id, period_id)
     return OperationResult(ok=True)
 
@@ -69,11 +76,21 @@ async def parse_document(
         doc = await document_service.parse_and_classify(db, period_id, document_id)
     except ParseError as exc:
         logger.info("Parse refused for document %s: %s", document_id, exc)
+        await _mark_failed(db, document_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Parse failed for document %s: %s", document_id, exc, exc_info=True)
+        await _mark_failed(db, document_id)
         raise HTTPException(status_code=500, detail="Document parsing failed") from exc
+    await db.commit()
     return _found(doc)
+
+
+async def _mark_failed(db: DbSession, document_id: uuid.UUID) -> None:
+    """Undo the failed parse's writes, then record the failure."""
+    await db.rollback()
+    await document_service.mark_parse_failed(db, document_id)
+    await db.commit()
 
 
 @router.post("/{document_id}/unpost", dependencies=[Depends(open_period)])
@@ -83,6 +100,7 @@ async def unpost_document(
     document_id: uuid.UUID,
 ) -> CountResult:
     unposted = await journal_service.unpost_document(db, document_id, period_id)
+    await db.commit()
     logger.info("Unposted %d transactions for document %s in period %s", unposted, document_id, period_id)
     return CountResult(count=unposted)
 
@@ -95,8 +113,8 @@ async def set_source_account(
     body: SourceAccountRequest,
 ) -> DocumentRead:
     try:
-        return _found(
-            await document_service.set_source_account(db, period_id, document_id, body.source_account_code)
-        )
+        doc = await document_service.set_source_account(db, period_id, document_id, body.source_account_code)
     except document_service.DocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return _found(doc)

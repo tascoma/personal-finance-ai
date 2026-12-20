@@ -103,7 +103,7 @@ async def create_manual_entry(
             credit_amount=credit,
             memo=memo,
         ))
-    await db.commit()
+    await db.flush()
     await db.refresh(entry)
     logger.info("Created manual journal entry %s for period %s", eid, period_id)
     return entry
@@ -126,7 +126,7 @@ async def delete_manual_entry(
 
     await db.execute(delete(JournalLine).where(JournalLine.entry_id == entry_id))
     await db.execute(delete(JournalEntry).where(JournalEntry.entry_id == entry_id))
-    await db.commit()
+    await db.flush()
     logger.info("Deleted manual journal entry %s", entry_id)
 
 
@@ -156,7 +156,7 @@ async def delete_entry(
 
     await db.execute(delete(JournalLine).where(JournalLine.entry_id == entry_id))
     await db.execute(delete(JournalEntry).where(JournalEntry.entry_id == entry_id))
-    await db.commit()
+    await db.flush()
     logger.info("Deleted journal entry %s (created_by=%s)", entry_id, entry.created_by)
 
 
@@ -264,7 +264,7 @@ async def post_period(db: AsyncSession, period_id: uuid.UUID) -> int:
             txn.journal_entry_id = entry.entry_id
         entries_created += 1
 
-    await db.commit()
+    await db.flush()
     logger.info("Posted %d journal entries for period %s", entries_created, period_id)
     return entries_created
 
@@ -402,7 +402,7 @@ async def unpost_document(
     await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(entry_ids)))
     await db.execute(delete(JournalEntry).where(JournalEntry.entry_id.in_(entry_ids)))
 
-    await db.commit()
+    await db.flush()
     logger.info(
         "Unposted %d transactions for document %s (deleted %d entries)",
         len(txns),

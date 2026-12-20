@@ -34,7 +34,7 @@ async def create_account(db: AsyncSession, body: AccountCreate) -> Account:
         raise AccountExistsError(f"Account code {body.account_code} already exists")
     account = Account(**body.model_dump())
     db.add(account)
-    await db.commit()
+    await db.flush()
     await db.refresh(account)
     logger.info("Created account %d (%s)", account.account_code, account.account_name)
     return account
@@ -67,7 +67,7 @@ async def update_account(
 
     for field, value in updates.items():
         setattr(account, field, value)
-    await db.commit()
+    await db.flush()
     await db.refresh(account)
     logger.info("Updated account %d: %s", account_code, ", ".join(updates) or "(no changes)")
     return account

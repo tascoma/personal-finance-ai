@@ -8,7 +8,7 @@ from app.databases.session import SessionLocal
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """Yield one session per request. Call `await db.commit()` to save changes."""
+    """Yield one session per request. Services flush; the route handler calls `await db.commit()` once to save changes."""
     async with SessionLocal() as session:
         yield session
 

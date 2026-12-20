@@ -204,7 +204,7 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
    - b. **Private terms.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, learning from `ScrubReport.detected`, the Accounts page list, removing the env var. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; a detected value is saved once, never when it's an account name, and never appears in a log line. Then parse one document on staging and prod and check `identity=N` in the logs.
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Until step 4, `POST /periods/{id}/close` sets `closed` (the client still posts closing entries and the rollup first) and a clean `POST /reconcile` sends the "ready to close" push. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
-3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
+3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller. Until step 4, `orchestrate.py` is the caller for ingest: it commits per document, each parse in a savepoint so a failure undoes only that document. Deletes return storage keys and the route removes the files after committing.
 4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`, which refuses a posted document. Post reports the rows it couldn't post; balances arrive carried forward; reconcile clears investment gaps itself and computes balances once; period counts in one query. Frontend: the unrealized G/L buttons go, and the balance form shows suggestions. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
 5. **Agents, tools and skills.** Each measured on staging before the next:
    - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change).
@@ -229,9 +229,9 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 
 - [x] 0a. Detection rules, coverage check clean on real documents (#61, prod 2026-12-20)
 - [x] 0b. Private terms table and learning, on staging and prod (#62, #64; prod 2026-12-20)
-- [ ] 1. Dead code (#63, on staging 2026-12-20; prod deploy pending)
-- [ ] 2. Two statuses (in review)
-- [ ] 3. Services flush, callers commit
+- [x] 1. Dead code (#63, staging and prod 2026-12-20)
+- [x] 2. Two statuses (#66, staging and prod 2026-12-20)
+- [ ] 3. Services flush, callers commit (in review)
 - [ ] 4. The workflow
 - [ ] 5a. History match in code
 - [ ] 5b. Classifier with history tools and skill

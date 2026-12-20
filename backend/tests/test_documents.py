@@ -14,6 +14,7 @@ from app.services import period as period_service
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 4)
+        await session.commit()
     return period
 
 
@@ -177,6 +178,7 @@ async def test_upload_blocked_when_period_closed(
 ):
     async with session_factory() as session:
         await period_service.close_period(session, open_period.period_id)
+        await session.commit()
 
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
