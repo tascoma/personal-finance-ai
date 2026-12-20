@@ -10,7 +10,7 @@ from app.dependencies.auth import CurrentUserId, get_current_user_id
 from app.dependencies.db import DbSession
 from app.dependencies.period import ExistingPeriod, OpenPeriod
 from app.schemas.api_responses import ReconciliationAnalysisSchema, StatedBalanceItem
-from app.schemas.close import CloseState, IngestRequest
+from app.schemas.close import CloseState, IngestRequest, RecategorizeRequest
 from app.workflows import close
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,16 @@ async def ingest(db: DbSession, period: OpenPeriod, body: IngestRequest | None =
 @router.post("/post")
 async def post(db: DbSession, period: OpenPeriod) -> CloseState:
     await close.post(db, period)
+    return await close.get_state(db, period)
+
+
+@router.post("/recategorize")
+async def recategorize(db: DbSession, period: OpenPeriod, body: RecategorizeRequest) -> CloseState:
+    """Move a posted row to another account: its entry is posted again with the change."""
+    try:
+        await close.recategorize(db, period, body.raw_txn_id, body.account_code)
+    except close.CloseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await close.get_state(db, period)
 
 
