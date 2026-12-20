@@ -46,6 +46,7 @@ from app.services.file_readers import (
 )
 from app.services.scrub import PrivateTerm
 from app.services.statement_mapper import (
+    closing_balance,
     csv_to_transactions_async,
     xlsx_to_transactions_async,
 )
@@ -129,6 +130,7 @@ class Job:
     file_name: str
     source_account_code: int | None
     decoded: Decoded
+    period_end: date
     # The redacted PDF text: the only full document text a model ever sees.
     llm_text: str | None = None
 
@@ -137,6 +139,8 @@ class Job:
 class Extraction:
     rows: list["_PreparedTxn"]
     llm_model: str | None
+    # What the statement printed, for the Balances step (see `Document.statement_balance`).
+    statement_balance: Decimal | None = None
 
 
 def check_parseable(document: Document) -> None:
@@ -178,6 +182,7 @@ async def prepare(
         file_name=name,
         source_account_code=document.source_account_code,
         decoded=decoded,
+        period_end=(await db.get(Period, document.period_id)).period_end,
     )
     if decoded.pdf_text is not None and doc_type != "opening_balances":
         scrubbed, report = scrub.for_llm(
@@ -216,7 +221,9 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
         extracted_mortgage: ExtractedMortgage = (
             await mortgage_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
         ).output
-        return Extraction(_prepare_mortgage_lines(extracted_mortgage), AGENT_MODEL)
+        return Extraction(
+            _prepare_mortgage_lines(extracted_mortgage), AGENT_MODEL, extracted_mortgage.principal_balance
+        )
 
     # All other types follow the statement shape regardless of upstream tag.
     # Rows are always decoded deterministically; the LLM is only consulted when the
@@ -224,18 +231,30 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
     if decoded.csv_rows is not None:
         logger.debug("Parsing CSV statement: %s", job.file_name)
         txns, used_llm = await csv_to_transactions_async(decoded.csv_rows, ctx.redact_terms)
-        return Extraction(_prepare_statement_txns(txns), AGENT_MODEL if used_llm else None)
+        return Extraction(
+            _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
+        )
 
     if decoded.xlsx_rows is not None:
         logger.debug("Parsing XLSX statement: %s", job.file_name)
         txns, used_llm = await xlsx_to_transactions_async(decoded.xlsx_rows, ctx.redact_terms)
-        return Extraction(_prepare_statement_txns(txns), AGENT_MODEL if used_llm else None)
+        return Extraction(
+            _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
+        )
 
     logger.debug("Extracting PDF statement via LLM: %s", job.file_name)
     extracted_stmt: ExtractedStatement = (
         await statement_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
     ).output
     return Extraction(_prepare_statement_txns(extracted_stmt.transactions), AGENT_MODEL)
+
+
+def _bank_balance(job: Job, txns: list[ExtractedTxn]) -> Decimal | None:
+    """A bank export's balance at period end. Other exports' balance columns aren't trusted:
+    a card's sign convention differs from the ledger's."""
+    if job.document_type != "bank_statement":
+        return None
+    return closing_balance(txns, job.period_end)
 
 
 async def save(db: AsyncSession, job: Job, extraction: Extraction) -> int:
@@ -262,6 +281,7 @@ async def save(db: AsyncSession, job: Job, extraction: Extraction) -> int:
     document.parse_status = "complete"
     document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
     document.llm_model = extraction.llm_model
+    document.statement_balance = extraction.statement_balance
     await db.flush()
     logger.info(
         "Parsed document %s into %d rows (model=%s)", job.document_id, written, extraction.llm_model
@@ -370,8 +390,11 @@ def _prepare_paystub_lines(
     return prepared
 
 
+# The loan the principal pays down. A mortgage statement's `principal_balance` is its balance.
+MORTGAGE_LOAN_ACCOUNT = 210102
+
 _MORTGAGE_COMPONENTS: list[tuple[str, str, int]] = [
-    ("principal",      "Mortgage Principal",  210102),
+    ("principal",      "Mortgage Principal",  MORTGAGE_LOAN_ACCOUNT),
     ("interest",       "Mortgage Interest",   510101),
     ("escrow",         "Escrow Deposit",      100202),
     ("property_tax",   "Property Tax",        510102),

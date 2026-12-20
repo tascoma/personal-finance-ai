@@ -466,7 +466,7 @@ export interface CloseStep {
 export interface SuggestedBalance {
   account_code: number
   stated_balance: string
-  source: 'carried_forward'
+  source: 'statement' | 'carried_forward'
 }
 
 export interface CloseState {
@@ -474,4 +474,6 @@ export interface CloseState {
   current_step: CloseStepKey
   steps: CloseStep[]
   suggested_balances: SuggestedBalance[]
+  // Only on the reconcile response, when gaps remain.
+  analysis?: ReconciliationAnalysis | null
 }

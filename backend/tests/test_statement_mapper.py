@@ -9,10 +9,13 @@ from decimal import Decimal
 import pytest
 
 from app.agents.schema_mapper import schema_mapper_agent
+from app.agents.statement import ExtractedTxn
 from app.services import statement_mapper
 from app.services.file_readers import ParseError
 from app.services.statement_mapper import (
+    MappedTxn,
     _resolve_columns,
+    closing_balance,
     csv_to_transactions,
     xlsx_to_transactions,
 )
@@ -414,3 +417,79 @@ async def test_xlsx_falls_back_to_the_agent_too(monkeypatch):
     txns, used_llm = await statement_mapper.xlsx_to_transactions_async(rows)
     assert used_llm is True
     assert txns[0].amount == Decimal("-54.20")
+
+
+# ── running balance ──────────────────────────────────────────────────────────
+
+
+def _mapped(day: int, balance: str | None, desc: str = "x") -> MappedTxn:
+    return MappedTxn(
+        txn_date=date(2026, 1, day), description=desc, amount=Decimal("1"),
+        balance=Decimal(balance) if balance is not None else None,
+    )
+
+
+def test_balance_column_is_read_in_the_amount_layout():
+    rows = [
+        {"Date": "2026-01-05", "Description": "Paycheck", "ChkRef": "", "Amount": "$2,569.00", "Balance": "$5,000.00"},
+        {"Date": "2026-01-06", "Description": "Coffee", "ChkRef": "", "Amount": "($25.00)", "Balance": "4975"},
+    ]
+    txns = csv_to_transactions(rows)
+    assert [t.balance for t in txns] == [Decimal("5000.00"), Decimal("4975")]
+
+
+def test_balance_column_is_read_in_the_debit_credit_layout():
+    txns = csv_to_transactions([
+        new_format_row(Balance="1,234.56"),
+        new_format_row(**{"Description": "VENMO", "Debit": "10.00", "Credit": "", "Balance": "1224.56"}),
+    ])
+    assert [t.balance for t in txns] == [Decimal("1234.56"), Decimal("1224.56")]
+
+
+def test_no_balance_column_means_no_balance():
+    rows = [{"Date": "2026-01-05", "Description": "Paycheck", "Amount": "10.00"}]
+    assert csv_to_transactions(rows)[0].balance is None
+
+
+@pytest.mark.parametrize("cell", ["", "n/a"])
+def test_blank_or_unparseable_balance_is_none_and_the_row_is_kept(cell):
+    rows = [
+        {"Date": "2026-01-05", "Description": "Paycheck", "Amount": "10.00", "Balance": cell},
+        {"Date": "2026-01-06", "Description": "Coffee", "Amount": "-2.00", "Balance": "8.00"},
+    ]
+    txns = csv_to_transactions(rows)
+    assert [t.description for t in txns] == ["Paycheck", "Coffee"]
+    assert [t.balance for t in txns] == [None, Decimal("8.00")]
+
+
+def test_closing_balance_of_an_oldest_first_file_is_the_last_row():
+    txns = [_mapped(1, "10"), _mapped(2, "20"), _mapped(3, "30")]
+    assert closing_balance(txns, date(2026, 1, 31)) == Decimal("30")
+
+
+def test_closing_balance_of_a_newest_first_file_is_the_first_row():
+    txns = [_mapped(3, "30"), _mapped(2, "20"), _mapped(1, "10")]
+    assert closing_balance(txns, date(2026, 1, 31)) == Decimal("30")
+
+
+def test_closing_balance_ignores_rows_after_the_cutoff():
+    txns = [_mapped(1, "10"), _mapped(2, "20"), _mapped(3, "30")]
+    assert closing_balance(txns, date(2026, 1, 2)) == Decimal("20")
+    assert closing_balance(list(reversed(txns)), date(2026, 1, 2)) == Decimal("20")
+
+
+def test_closing_balance_is_none_when_every_row_is_after_the_cutoff():
+    assert closing_balance([_mapped(5, "50")], date(2026, 1, 2)) is None
+
+
+def test_closing_balance_on_a_shared_date_takes_the_last_in_date_order():
+    oldest_first = [_mapped(1, "10"), _mapped(2, "20", "a"), _mapped(2, "25", "b")]
+    assert closing_balance(oldest_first, date(2026, 1, 31)) == Decimal("25")
+    newest_first = [_mapped(2, "20", "a"), _mapped(2, "25", "b"), _mapped(1, "10")]
+    assert closing_balance(newest_first, date(2026, 1, 31)) == Decimal("20")
+
+
+def test_closing_balance_is_none_without_any_balance():
+    plain = ExtractedTxn(txn_date=date(2026, 1, 1), description="x", amount=Decimal("1"))
+    assert closing_balance([plain, _mapped(2, None)], date(2026, 1, 31)) is None
+    assert closing_balance([], date(2026, 1, 31)) is None

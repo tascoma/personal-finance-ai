@@ -1,4 +1,5 @@
-"""What an account did in a period: its journal lines and the statement rows never posted.
+"""What an account did in a period: its journal lines, the statement rows never posted,
+and the documents uploaded for it.
 
 Read by the reconciliation agent's ledger tools (`app/tools/ledger.py`). Every description is
 scrubbed here, so any caller gets text that is safe to send to a model.
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -18,6 +19,7 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
 from app.services import scrub
 from app.services import term as term_service
+from app.services.parse import MORTGAGE_LOAN_ACCOUNT
 
 LEDGER_LIMIT = 200
 
@@ -38,6 +40,16 @@ class UnpostedTransaction:
     amount: Decimal  # signed: positive = money in, negative = money out
     status: str  # staged, approved or rejected
     is_duplicate: bool
+
+
+@dataclass(frozen=True)
+class AccountDocument:
+    file_name: str
+    document_type: str
+    parse_status: str  # pending, in_progress, complete or failed
+    transaction_count: int
+    net_amount: Decimal  # the rows' amounts added up: positive = money in
+    statement_balance: Decimal | None  # what the statement printed, if it printed one
 
 
 async def _scrub_for_account(
@@ -105,4 +117,38 @@ async def account_unposted_transactions(
     return [
         UnpostedTransaction(r.txn_date, d, r.amount, r.status, r.is_duplicate)
         for r, d in zip(rows, descriptions, strict=True)
+    ]
+
+
+async def account_documents(
+    db: AsyncSession, period_id: uuid.UUID, account_code: int
+) -> list[AccountDocument]:
+    """The documents uploaded for the account in the period, with what each one holds.
+
+    A mortgage statement counts for the loan as well as for the account that paid it.
+    """
+    for_account = Document.source_account_code == account_code
+    if account_code == MORTGAGE_LOAN_ACCOUNT:
+        for_account = or_(for_account, Document.document_type == "mortgage_statement")
+    rows = (
+        await db.execute(
+            select(
+                Document.file_name,
+                Document.document_type,
+                Document.parse_status,
+                Document.statement_balance,
+                func.count(RawTransaction.raw_txn_id),
+                func.coalesce(func.sum(RawTransaction.amount), 0),
+            )
+            .outerjoin(RawTransaction, RawTransaction.document_id == Document.document_id)
+            .where(Document.period_id == period_id, for_account)
+            .group_by(Document.document_id)
+            .order_by(Document.created_at, Document.file_name)
+        )
+    ).all()
+    # File names are typed by banks and people, and can carry a name or an account number.
+    names = await _scrub_for_account(db, account_code, [r.file_name for r in rows])
+    return [
+        AccountDocument(name, r.document_type, r.parse_status, r[4], Decimal(r[5]), r.statement_balance)
+        for r, name in zip(rows, names, strict=True)
     ]

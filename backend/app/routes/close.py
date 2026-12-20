@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from app.dependencies.auth import CurrentUserId, get_current_user_id
 from app.dependencies.db import DbSession
 from app.dependencies.period import ExistingPeriod, OpenPeriod
-from app.schemas.api_responses import StatedBalanceItem
+from app.schemas.api_responses import ReconciliationAnalysisSchema, StatedBalanceItem
 from app.schemas.close import CloseState, IngestRequest
 from app.workflows import close
 
@@ -66,10 +66,13 @@ async def reconcile(
     db: DbSession, period: OpenPeriod, background_tasks: BackgroundTasks, user_id: CurrentUserId
 ) -> CloseState:
     try:
-        await close.reconcile(db, period, background_tasks, user_id)
+        analysis = await close.reconcile(db, period, background_tasks, user_id)
     except close.CloseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return await close.get_state(db, period)
+    state = await close.get_state(db, period)
+    if analysis is not None:
+        state.analysis = ReconciliationAnalysisSchema.model_validate(analysis.model_dump())
+    return state
 
 
 @router.post("/finish")

@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.schemas.api_responses import ReconciliationAnalysisSchema
 from app.schemas.period import PeriodRead
 
 StepKey = Literal["ingest", "review", "post", "balances", "reconcile", "close"]
@@ -23,8 +24,10 @@ class SuggestedBalance(BaseModel):
 
     account_code: int
     stated_balance: Decimal
+    # statement: what a statement uploaded this month printed (a bank export's running
+    # balance, a mortgage statement's outstanding principal).
     # carried_forward: last month's stated balance, for an account with no activity this month.
-    source: Literal["carried_forward"]
+    source: Literal["statement", "carried_forward"]
 
 
 class CloseState(BaseModel):
@@ -33,6 +36,9 @@ class CloseState(BaseModel):
     current_step: StepKey
     steps: list[CloseStep]
     suggested_balances: list[SuggestedBalance]
+    # Why accounts still have gaps, from the reconcile step that just ran. Not stored:
+    # only the reconcile response carries it, and /reconcile/analyze runs it again.
+    analysis: ReconciliationAnalysisSchema | None = None
 
 
 class IngestRequest(BaseModel):

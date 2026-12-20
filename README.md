@@ -216,7 +216,7 @@ Review approved transactions and optionally add manual journal entries for adjus
 
 ### 5. Reconcile
 
-Enter stated ending balances from bank statements. Run the reconciliation engine to compute the gap between book and stated balances. Optionally invoke the AI reconciliation analyzer to identify likely causes (missing transactions, duplicates, timing differences). Post adjusting entries where needed.
+Enter stated ending balances from bank statements. Balances a statement printed (a bank export's running balance, a mortgage statement's outstanding principal) and unchanged balances carried forward from last month arrive filled in. Run the reconciliation engine to compute the gap between book and stated balances. When gaps remain, the AI reconciliation analyzer runs on its own and lists likely causes (missing or unparsed statements, unposted rows, duplicates, timing differences). Post adjusting entries where needed.
 
 ### 6. Close
 
@@ -233,7 +233,7 @@ The app uses a small set of focused Pydantic-AI agents (each = instructions + on
 | **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when the router routes there |
 | **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when the router routes there |
 | **Transaction Classifier** | Assigns chart-of-accounts codes with confidence scores for rows history didn't match in code. Looks up how similar merchants were posted before with its `past_classifications` tool and follows the `classify-transaction` skill (history, transfers, refunds, categories) | Once per period after extraction, only if any document required classification |
-| **Reconciliation Analyzer** | Reads each gap account's ledger and unposted statement rows through its tools, follows the `reconcile-gap` skill, and suggests remediation steps | Reconciliation phase, separate from parse |
+| **Reconciliation Analyzer** | Reads each gap account's ledger, unposted statement rows and uploaded documents through its tools, follows the `reconcile-gap` skill, and suggests remediation steps | After reconcile, when gaps remain (and on demand) |
 
 ### How they work together
 

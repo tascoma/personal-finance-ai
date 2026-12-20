@@ -989,6 +989,73 @@ async def test_ledger_text_has_private_terms_removed(session_factory):
     assert lines[0].description == "Transfer from [NAME] [ACCT ••4567]"
 
 
+async def _add_documents(factory, period, other_period) -> None:
+    async with factory() as s:
+        s.add(Account(account_code=210102, account_name="Mortgage Payable", account_type="Liability",
+                      sub_category="Loans", normal_balance="credit", is_memo=False, is_active=True))
+        await s.flush()
+        bank = Document(period_id=period.period_id, document_type="bank_statement",
+                        file_name="bank.csv", source_account_code=100101, parse_status="complete",
+                        statement_balance=Decimal("950.00"))
+        empty = Document(period_id=period.period_id, document_type="bank_statement",
+                         file_name="empty.csv", source_account_code=100101, parse_status="failed")
+        card = Document(period_id=period.period_id, document_type="credit_card",
+                        file_name="card.csv", source_account_code=200101, parse_status="complete")
+        mortgage = Document(period_id=period.period_id, document_type="mortgage_statement",
+                            file_name="mortgage.pdf", source_account_code=200101,
+                            parse_status="complete", statement_balance=Decimal("250000.00"))
+        elsewhere = Document(period_id=other_period.period_id, document_type="bank_statement",
+                             file_name="march.csv", source_account_code=100101, parse_status="complete")
+        s.add_all([bank, empty, card, mortgage, elsewhere])
+        await s.flush()
+        s.add_all([
+            RawTransaction(document_id=bank.document_id, period_id=period.period_id,
+                           txn_date=period.period_start, description="a", amount=Decimal("-4.50"),
+                           status="staged"),
+            RawTransaction(document_id=bank.document_id, period_id=period.period_id,
+                           txn_date=period.period_start, description="b", amount=Decimal("10.00"),
+                           status="posted"),
+        ])
+        await s.commit()
+
+
+async def test_account_documents_summarise_the_accounts_files_in_the_period(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    other = await _make_period(session_factory, 2026, 3)
+    await _add_documents(session_factory, period, other)
+    async with session_factory() as s:
+        docs = await account_activity.account_documents(s, period.period_id, 100101)
+    # Sorted by name: the rows share one created_at, so the query's order is a tie.
+    assert sorted(
+        (d.file_name, d.document_type, d.parse_status, d.transaction_count, d.net_amount, d.statement_balance)
+        for d in docs
+    ) == [
+        ("bank.csv", "bank_statement", "complete", 2, Decimal("5.50"), Decimal("950.00")),
+        ("empty.csv", "bank_statement", "failed", 0, Decimal("0"), None),
+    ]  # no card, no mortgage statement, nothing from March
+
+
+async def test_account_documents_for_the_mortgage_loan_include_its_statement(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    other = await _make_period(session_factory, 2026, 3)
+    await _add_documents(session_factory, period, other)
+    async with session_factory() as s:
+        docs = await account_activity.account_documents(s, period.period_id, 210102)
+    assert [(d.file_name, d.statement_balance) for d in docs] == [("mortgage.pdf", Decimal("250000.00"))]
+
+
+async def test_account_document_file_names_are_scrubbed(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    async with session_factory() as s:
+        s.add(Document(period_id=period.period_id, document_type="bank_statement",
+                       file_name="stmt_123456789012.csv", source_account_code=100101,
+                       parse_status="complete"))
+        await s.commit()
+        docs = await account_activity.account_documents(s, period.period_id, 100101)
+    assert len(docs) == 1
+    assert "123456789012" not in docs[0].file_name
+
+
 async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):
     period = await _seed_ledger(session_factory)
     seen: list[tuple[str, AgentInfo]] = []
@@ -1000,7 +1067,8 @@ async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):
     steps = iter([
         [("load_capability", {"id": "reconcile-gap"})],
         [("ledger_lines", {"account_code": 100101}),
-         ("unposted_transactions", {"account_code": 100101})],
+         ("unposted_transactions", {"account_code": 100101}),
+         ("account_documents", {"account_code": 100101})],
         [(None, analysis)],
     ])
 
@@ -1026,3 +1094,6 @@ async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):
     assert "Unposted rows" in seen[1][0]  # the skill's body reached the model
     assert "Grocery run" in seen[2][0] and "Coffee shop" in seen[2][0]  # so did the tool results
     assert "Card refund" not in seen[2][0]
+    assert "account_documents" in {t.name for t in seen[0][1].function_tools}
+    assert "bank.csv" in seen[2][0]  # the account_documents result reached the model
+    assert "card.csv" not in seen[2][0]

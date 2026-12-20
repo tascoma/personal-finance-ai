@@ -8,7 +8,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from app.agents.deps import PeriodDeps
 from app.services import account_activity
-from app.services.account_activity import LedgerLine, UnpostedTransaction
+from app.services.account_activity import AccountDocument, LedgerLine, UnpostedTransaction
 
 AccountCode = Annotated[int, Field(ge=100000, le=999999)]
 
@@ -36,10 +36,23 @@ async def unposted_transactions(
     )
 
 
+async def account_documents(
+    ctx: RunContext[PeriodDeps], account_code: AccountCode
+) -> list[AccountDocument]:
+    """The documents uploaded for an account this period: type, parse status, how many rows
+    each produced and their net amount, and the balance the statement printed, if any.
+    No documents, or one that isn't `complete`, can mean a statement is missing.
+
+    Args:
+        account_code: The six-digit account code from the gap.
+    """
+    return await account_activity.account_documents(ctx.deps.db, ctx.deps.period_id, account_code)
+
+
 # What an agent registers, with `toolsets=[ledger_toolset]`. Add a new lookup here only.
 # Sequential: the tools share the request's database session (see PeriodDeps).
 ledger_toolset: FunctionToolset[PeriodDeps] = FunctionToolset(
-    [ledger_lines, unposted_transactions],
+    [ledger_lines, unposted_transactions, account_documents],
     id="ledger",
     require_parameter_descriptions=True,
     sequential=True,
