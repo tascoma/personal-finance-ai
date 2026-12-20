@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is next. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20); step 4a, the workflow, is #69 (open, 2026-12-20); 4b, ingest efficiency, is written on `feat/ingest-efficiency`, stacked on #69. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -212,7 +212,13 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **`blocked_reason` is what the user must do or fix.** It's None when the step's own button finishes it (pending documents, an unrun reconciliation).
      - **`finish` skips closing entries or a rollup already posted by hand**, for the Reconcile page's buttons until step 6.
      - **`/documents/{id}/parse` goes through `close.reparse`.** Reparsing opening balances replaces the earlier entry (in `parse.parse_document`).
-   - b. **Ingest efficiency.** Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. First record a Logfire baseline of a month's ingest on 4a (wall time, model calls, storage reads), then compare.
+   - b. **Ingest efficiency.** Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. First record a Logfire baseline of a month's ingest on 4a (wall time, model calls, storage reads), then compare. Written on `feat/ingest-efficiency`, stacked on #69, with these choices:
+     - **A parse is three parts.** `parse.prepare` (session: type check, redaction, term learning), `parse.extract` (no session: the model calls or the mapper) and `parse.save` (session: replace the rows). `parse_document` runs the three in a row for one document; `close.ingest` prepares every document in order, extracts them concurrently, then saves them in plan order.
+     - **Preparing stays sequential**, so a term learned from one document is redacted from the next before any model sees either. `term.learn` returns what it kept, and the run adds it to the terms it holds.
+     - **`file_readers.decode`** decodes by extension once; the router's peek and the parse share the result. A file that can't be read fails its parse with the reader's message, without a second download.
+     - **`parse.ParseContext`**: keep terms, private terms and compiled paystub rules from one accounts query and one terms query per run. `suggest_for_paystub_line`, `account_keep_terms` and the `suggest_for_statement_txn` stub go (5a adds the history match in its place). The classifier keeps its own accounts query, one per run.
+     - **`MODEL_CONCURRENCY = 4`** (`agents/models.py`) caps the extractions, and separately the classifier's batches. Storage reads run concurrently too.
+     - **Still to do:** the Logfire baseline on staging once 4a is there, and the comparison once this merges.
 5. **Agents, tools and skills.** Each measured on staging before the next:
    - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change).
    - b. Classifier with the `history` toolset and the `classify-transaction` skill.
@@ -240,7 +246,7 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
 - [ ] 4a. The workflow (#69, open)
-- [ ] 4b. Ingest efficiency
+- [ ] 4b. Ingest efficiency (`feat/ingest-efficiency`, stacked on #69; Logfire baseline and comparison to do)
 - [ ] 5a. History match in code
 - [ ] 5b. Classifier with history tools and skill
 - [ ] 5c. Statement balances, `account_documents`, automatic analysis

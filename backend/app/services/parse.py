@@ -1,9 +1,16 @@
-"""Parse phase orchestrator.
+"""Parse phase: turn one Document into RawTransaction rows in `staged` status.
 
-Turns one Document into a set of RawTransaction rows in `staged` status. The
-heavy decision tree — which extractor to call, deterministic mapper vs LLM —
-lives in `parse_document`. Tests should target that function (with stubbed
-agents) rather than the routes.
+A parse has three parts, so the close workflow can run a month's model calls
+concurrently while every database write stays on its one session, in order:
+
+1. `prepare` (session): check the document's type against its file, redact the
+   text a model will see and learn the private terms it found. Sequential, so a
+   term learned from one document is redacted from the next.
+2. `extract` (no session): the model calls, or the deterministic mapper.
+3. `save` (session): replace the document's rows with the extracted ones.
+
+`parse_document` runs the three in a row for one document. Tests should target
+it (with stubbed agents) rather than the routes.
 """
 
 import hashlib
@@ -32,12 +39,12 @@ from app.services import scrub
 from app.services import term as term_service
 from app.services.document import read_file
 from app.services.file_readers import (
+    Decoded,
     ParseError,
-    extract_csv_rows,
-    extract_pdf_text,
-    extract_xlsx_rows,
+    decode,
     read_opening_balances_xlsx,
 )
+from app.services.scrub import PrivateTerm
 from app.services.statement_mapper import (
     csv_to_transactions_async,
     xlsx_to_transactions_async,
@@ -45,46 +52,39 @@ from app.services.statement_mapper import (
 
 logger = logging.getLogger(__name__)
 
+# The types whose files must be PDFs, read by a model, and the label each logs under.
+_PDF_TYPES = {"paystub": "paystub", "mortgage_statement": "mortgage statement"}
 
-# ── helpers ──────────────────────────────────────────────────────────────────
+
+# ── what a run loads once ───────────────────────────────────────────────────
 
 
-async def account_keep_terms(db: AsyncSession) -> list[str]:
-    """Chart-of-accounts names that must survive redaction.
+@dataclass(slots=True)
+class ParseContext:
+    """What every document in a run needs from the database, loaded once.
 
-    The orchestrator matches a statement to its source account on the
-    institution / product name, so those strings are protected from the scrubber
-    even when they look like something a rule would redact.
+    `keep_terms` are the active account names, which must survive redaction: the
+    router matches a statement to its account on the institution or product name.
+    `redact_terms` grows as `prepare` learns terms from each document.
     """
-    result = await db.scalars(select(Account.account_name).where(Account.is_active.is_(True)))
-    return [name for name in result.all() if name]
+
+    keep_terms: list[str]
+    redact_terms: list[PrivateTerm]
+    paystub_rules: list[tuple[re.Pattern[str], int]]
 
 
-async def _pdf_text_for_llm(db: AsyncSession, data: bytes, name: str, doc_label: str) -> str:
-    """Read a PDF and redact it before it becomes an LLM prompt.
-
-    This is the only place full statement text leaves the process, so the scrub
-    happens here rather than at each extractor.
-    """
-    text = extract_pdf_text(data, name)
-    keep = await account_keep_terms(db)
-    scrubbed, report = scrub.for_llm(
-        text, "document", keep_terms=keep, redact_terms=await term_service.load(db)
+async def load_context(db: AsyncSession) -> ParseContext:
+    """One query for the chart of accounts and one for the private terms."""
+    accounts = (await db.scalars(select(Account).order_by(Account.account_code))).all()
+    return ParseContext(
+        keep_terms=[a.account_name for a in accounts if a.is_active and a.account_name],
+        redact_terms=await term_service.load(db),
+        paystub_rules=[
+            (_wildcard_to_regex(a.paystub_mapping), a.account_code)
+            for a in accounts
+            if a.paystub_mapping
+        ],
     )
-    # The rules found a name or a short account number they were sure of: save it,
-    # so it's caught everywhere from now on, unlabelled mentions included.
-    await term_service.learn(db, report.detected, keep)
-    logger.info("Scrubbed %s %s: %s", doc_label, name, report.summary())
-    return scrubbed
-
-
-def _normalize_description(desc: str) -> str:
-    return re.sub(r"\s+", " ", desc.strip().lower())
-
-
-def _dedup_hash(period_id: uuid.UUID, txn_date: object, description: str, amount: Decimal) -> str:
-    payload = f"{period_id}|{txn_date}|{_normalize_description(description)}|{amount}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _wildcard_to_regex(pattern: str) -> re.Pattern[str]:
@@ -99,49 +99,182 @@ def _wildcard_to_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"^(?:{joined})$", re.IGNORECASE)
 
 
-# ── account suggestion ──────────────────────────────────────────────────────
-
-
-async def suggest_for_paystub_line(
-    db: AsyncSession, label: str
-) -> tuple[int | None, Decimal]:
-    """Return (account_code, confidence) for a paystub line label.
-
-    Matches against `Account.paystub_mapping`. ``*`` is a wildcard, ``|`` lists
-    alternatives. Exact-or-wildcard match → confidence 1.000; no match → (None, 0).
-    """
-    result = await db.scalars(
-        select(Account).where(Account.paystub_mapping.is_not(None))
-    )
-    accounts = result.all()
-    for acct in accounts:
-        if not acct.paystub_mapping:
-            continue
-        pattern = _wildcard_to_regex(acct.paystub_mapping)
+def match_paystub_line(rules: list[tuple[re.Pattern[str], int]], label: str) -> int | None:
+    """The account whose `paystub_mapping` matches the label, or None."""
+    for pattern, account_code in rules:
         if pattern.match(label.strip()):
-            return acct.account_code, Decimal("1.000")
-    return None, Decimal("0")
+            return account_code
+    return None
 
 
-async def suggest_for_statement_txn(
-    db: AsyncSession, description: str, source_account_code: int | None
-) -> tuple[int | None, Decimal]:
-    """v1: deterministic auto-classification is deferred to the Journal phase.
+def _normalize_description(desc: str) -> str:
+    return re.sub(r"\s+", " ", desc.strip().lower())
 
-    This signature exists so the orchestrator's call site is stable; the Journal
-    phase agent will replace this with full-context classification.
+
+def _dedup_hash(period_id: uuid.UUID, txn_date: object, description: str, amount: Decimal) -> str:
+    payload = f"{period_id}|{txn_date}|{_normalize_description(description)}|{amount}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# ── the three parts ─────────────────────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class Job:
+    """One document ready to extract. Plain values, so `extract` needs no session."""
+
+    document_id: uuid.UUID
+    period_id: uuid.UUID
+    document_type: str
+    file_name: str
+    source_account_code: int | None
+    decoded: Decoded
+    # The redacted PDF text: the only full document text a model ever sees.
+    llm_text: str | None = None
+
+
+@dataclass(slots=True)
+class Extraction:
+    rows: list["_PreparedTxn"]
+    llm_model: str | None
+
+
+def check_parseable(document: Document) -> None:
+    """Raise ParseError if the document's type can't be parsed from its file. Reads nothing."""
+    extension = Path(document.file_name).suffix.lower()
+    doc_type = document.document_type
+
+    if doc_type == "manual":
+        raise ParseError("manual documents are not parsed")
+    if doc_type == "unknown":
+        # Without a resolved type a PDF would go to the statement extractor, which
+        # mis-parses paystubs and mortgage statements as bank statements.
+        raise ParseError(
+            "Document type is 'unknown' — run the orchestrator to classify it before parsing"
+        )
+    if doc_type == "opening_balances" and extension != ".xlsx":
+        raise ParseError(f"Opening balances must be uploaded as .xlsx (got {extension})")
+    if doc_type == "paystub" and extension != ".pdf":
+        raise ParseError(f"Paystubs must be .pdf (got {extension})")
+    if doc_type == "mortgage_statement" and extension != ".pdf":
+        raise ParseError(f"Mortgage statements must be .pdf (got {extension})")
+
+
+async def prepare(
+    db: AsyncSession, document: Document, decoded: Decoded, ctx: ParseContext
+) -> Job:
+    """Check the document can be parsed and redact what a model will read.
+
+    Raises ParseError for a type the file can't be. Learned terms are added to
+    the session (the caller commits) and to `ctx`, for the documents after this one.
     """
-    return None, Decimal("0")
+    check_parseable(document)
+    name = document.file_name
+    doc_type = document.document_type
+    job = Job(
+        document_id=document.document_id,
+        period_id=document.period_id,
+        document_type=doc_type,
+        file_name=name,
+        source_account_code=document.source_account_code,
+        decoded=decoded,
+    )
+    if decoded.pdf_text is not None and doc_type != "opening_balances":
+        scrubbed, report = scrub.for_llm(
+            decoded.pdf_text, "document", keep_terms=ctx.keep_terms, redact_terms=ctx.redact_terms
+        )
+        # The rules found a name or a short account number they were sure of: save it,
+        # so it's caught everywhere from now on, unlabelled mentions included.
+        ctx.redact_terms.extend(await term_service.learn(db, report.detected, ctx.keep_terms))
+        logger.info("Scrubbed %s %s: %s", _PDF_TYPES.get(doc_type, "statement"), name, report.summary())
+        job.llm_text = scrubbed
+    return job
 
 
-# ── orchestrator ────────────────────────────────────────────────────────────
+async def extract(job: Job, ctx: ParseContext) -> Extraction:
+    """Run the right extractor. Model calls happen here, and nothing touches the session."""
+    doc_type = job.document_type
+    decoded = job.decoded
+
+    if doc_type == "opening_balances":
+        return Extraction([], None)  # `save` posts the entry from the file itself
+
+    if doc_type == "paystub":
+        logger.debug("Extracting paystub via LLM: %s", job.file_name)
+        extracted: ExtractedPaystubs = (
+            await paystub_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
+        ).output
+        for paystub in extracted.paystubs:
+            paystub.lines = [line for line in paystub.lines if line.amount != 0]
+        return Extraction(
+            _prepare_paystub_lines(extracted, job.source_account_code, ctx.paystub_rules),
+            AGENT_MODEL,
+        )
+
+    if doc_type == "mortgage_statement":
+        logger.debug("Extracting mortgage statement via LLM: %s", job.file_name)
+        extracted_mortgage: ExtractedMortgage = (
+            await mortgage_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
+        ).output
+        return Extraction(_prepare_mortgage_lines(extracted_mortgage), AGENT_MODEL)
+
+    # All other types follow the statement shape regardless of upstream tag.
+    # Rows are always decoded deterministically; the LLM is only consulted when the
+    # header row itself is unrecognized, so `llm_model` is set only if that happened.
+    if decoded.csv_rows is not None:
+        logger.debug("Parsing CSV statement: %s", job.file_name)
+        txns, used_llm = await csv_to_transactions_async(decoded.csv_rows, ctx.redact_terms)
+        return Extraction(_prepare_statement_txns(txns), AGENT_MODEL if used_llm else None)
+
+    if decoded.xlsx_rows is not None:
+        logger.debug("Parsing XLSX statement: %s", job.file_name)
+        txns, used_llm = await xlsx_to_transactions_async(decoded.xlsx_rows, ctx.redact_terms)
+        return Extraction(_prepare_statement_txns(txns), AGENT_MODEL if used_llm else None)
+
+    logger.debug("Extracting PDF statement via LLM: %s", job.file_name)
+    extracted_stmt: ExtractedStatement = (
+        await statement_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
+    ).output
+    return Extraction(_prepare_statement_txns(extracted_stmt.transactions), AGENT_MODEL)
+
+
+async def save(db: AsyncSession, job: Job, extraction: Extraction) -> int:
+    """Replace the document's rows with the extraction's. Returns the rows (or lines) written.
+
+    Flushes, never commits. Raises ParseError and leaves the caller to roll back
+    and mark the document failed (`document.mark_parse_failed`).
+    """
+    document = await db.get(Document, job.document_id)
+    if document is None:
+        raise ParseError("Document not found")
+
+    await db.execute(delete(RawTransaction).where(RawTransaction.document_id == job.document_id))
+
+    if job.document_type == "opening_balances":
+        # A reparse replaces the earlier opening entry rather than adding a second one.
+        earlier = select(JournalEntry.entry_id).where(JournalEntry.source_document_id == job.document_id)
+        await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(earlier)))
+        await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == job.document_id))
+        written = await _post_opening_balances(db, document, job.decoded.data)
+    else:
+        written = await _persist_transactions(db, document, extraction.rows)
+
+    document.parse_status = "complete"
+    document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
+    document.llm_model = extraction.llm_model
+    await db.flush()
+    logger.info(
+        "Parsed document %s into %d rows (model=%s)", job.document_id, written, extraction.llm_model
+    )
+    return written
 
 
 async def parse_document(
     db: AsyncSession,
     document_id: uuid.UUID,
+    ctx: ParseContext | None = None,
 ) -> int:
-    """Parse one Document into RawTransaction rows. Returns row count written.
+    """Read, decode and parse one Document. Returns the rows (or lines) written.
 
     Flushes, never commits. On failure it raises ParseError and leaves the
     caller to roll back and mark the document failed (`document.mark_parse_failed`).
@@ -153,159 +286,17 @@ async def parse_document(
     document.parse_status = "in_progress"
     await db.flush()
 
-    await db.execute(
-        delete(RawTransaction).where(RawTransaction.document_id == document_id)
-    )
-
-    if document.document_type == "opening_balances":
-        # A reparse replaces the earlier opening entry rather than adding a second one.
-        earlier = select(JournalEntry.entry_id).where(JournalEntry.source_document_id == document_id)
-        await db.execute(delete(JournalLine).where(JournalLine.entry_id.in_(earlier)))
-        await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == document_id))
-        try:
-            line_count = await _post_opening_balances(db, document)
-        except ParseError:
-            raise
-        except Exception as exc:
-            logger.error(
-                "Unexpected error posting opening balances for document %s",
-                document_id,
-                exc_info=True,
-            )
-            raise ParseError(f"Unexpected parse failure: {exc}") from exc
-        document.parse_status = "complete"
-        document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
-        document.llm_model = None
-        await db.flush()
-        logger.info(
-            "Posted opening-balance entry for document %s with %d lines",
-            document_id,
-            line_count,
-        )
-        return line_count
-
     try:
-        transactions, llm_model = await _extract_transactions(
-            document=document,
-            db=db,
-        )
-        rows_written = await _persist_transactions(
-            db=db,
-            document=document,
-            transactions=transactions,
-        )
+        check_parseable(document)
+        ctx = ctx or await load_context(db)
+        decoded = decode(await read_file(document), document.file_name)
+        job = await prepare(db, document, decoded, ctx)
+        return await save(db, job, await extract(job, ctx))
     except ParseError:
         raise
     except Exception as exc:
-        logger.error(
-            "Unexpected error extracting transactions for document %s",
-            document_id,
-            exc_info=True,
-        )
+        logger.error("Unexpected error parsing document %s", document_id, exc_info=True)
         raise ParseError(f"Unexpected parse failure: {exc}") from exc
-
-    document.parse_status = "complete"
-    document.parsed_at = datetime.now(UTC).replace(tzinfo=None)
-    document.llm_model = llm_model
-    await db.flush()
-    logger.info(
-        "Parsed document %s into %d raw transactions (model=%s)",
-        document_id,
-        rows_written,
-        llm_model,
-    )
-    return rows_written
-
-
-# ── extraction dispatch ─────────────────────────────────────────────────────
-
-
-async def _extract_transactions(
-    document: Document,
-    db: AsyncSession,
-) -> tuple[list["_PreparedTxn"], str | None]:
-    """Run the right extractor for this document and return (rows, llm_model_name).
-
-    `_PreparedTxn` carries the suggested account + confidence so persistence
-    only has to compute the dedup hash and insert.
-    """
-    name = document.file_name
-    extension = Path(name).suffix.lower()
-    doc_type = document.document_type
-
-    if doc_type == "manual":
-        raise ParseError("manual documents are not parsed")
-
-    if doc_type == "opening_balances":
-        raise ParseError("opening_balances handled in caller")
-
-    if doc_type == "unknown":
-        # Without a resolved type, the dispatch below silently routes any PDF
-        # to the statement extractor — which mis-parses paystubs and mortgage
-        # statements as bank statements. Force the orchestrator to run first.
-        raise ParseError(
-            "Document type is 'unknown' — run the orchestrator to classify it before parsing"
-        )
-
-    data = await read_file(document)
-
-    if doc_type == "paystub":
-        if extension != ".pdf":
-            raise ParseError(f"Paystubs must be .pdf (got {extension})")
-        logger.debug("Extracting paystub via LLM: %s", name)
-        text = await _pdf_text_for_llm(db, data, name, "paystub")
-        extracted: ExtractedPaystubs = (
-            await paystub_agent.run(text, model=get_model(AGENT_MODEL))
-        ).output
-        for paystub in extracted.paystubs:
-            paystub.lines = [line for line in paystub.lines if line.amount != 0]
-        prepared = await _prepare_paystub_lines(db, extracted, document.source_account_code)
-        return prepared, AGENT_MODEL
-
-    if doc_type == "mortgage_statement":
-        if extension != ".pdf":
-            raise ParseError(f"Mortgage statements must be .pdf (got {extension})")
-        logger.debug("Extracting mortgage statement via LLM: %s", name)
-        text = await _pdf_text_for_llm(db, data, name, "mortgage statement")
-        extracted_mortgage: ExtractedMortgage = (
-            await mortgage_agent.run(text, model=get_model(AGENT_MODEL))
-        ).output
-        prepared = _prepare_mortgage_lines(extracted_mortgage, document.period_id)
-        return prepared, AGENT_MODEL
-
-    # All other types follow the statement shape regardless of upstream tag.
-    # Rows are always decoded deterministically; the LLM is only consulted when the
-    # header row itself is unrecognized, so `llm_model` is set only if that happened.
-    if extension == ".csv":
-        logger.debug("Parsing CSV statement: %s", name)
-        rows = extract_csv_rows(data, name)
-        txns, used_llm = await csv_to_transactions_async(
-            rows, redact_terms=await term_service.load(db)
-        )
-        prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
-        return prepared, AGENT_MODEL if used_llm else None
-
-    if extension == ".xlsx":
-        logger.debug("Parsing XLSX statement: %s", name)
-        rows_x = extract_xlsx_rows(data, name)
-        txns, used_llm = await xlsx_to_transactions_async(
-            rows_x, redact_terms=await term_service.load(db)
-        )
-        prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
-        return prepared, AGENT_MODEL if used_llm else None
-
-    if extension == ".pdf":
-        logger.debug("Extracting PDF statement via LLM: %s", name)
-        text = await _pdf_text_for_llm(db, data, name, "statement")
-        extracted_stmt: ExtractedStatement = (
-            await statement_agent.run(text, model=get_model(AGENT_MODEL))
-        ).output
-        prepared = await _prepare_statement_txns(
-            db, extracted_stmt.transactions, document.source_account_code
-        )
-        return prepared, AGENT_MODEL
-
-    raise ParseError(f"Unsupported extension: {extension}")
 
 
 # ── prepared-row helpers ────────────────────────────────────────────────────
@@ -323,33 +314,25 @@ class _PreparedTxn:
     is_flagged: bool
 
 
-async def _prepare_statement_txns(
-    db: AsyncSession,
-    txns: list[ExtractedTxn],
-    source_account_code: int | None,
-) -> list[_PreparedTxn]:
-    prepared: list[_PreparedTxn] = []
-    for t in txns:
-        suggested, confidence = await suggest_for_statement_txn(
-            db, t.description, source_account_code
+def _prepare_statement_txns(txns: list[ExtractedTxn]) -> list[_PreparedTxn]:
+    """Statement rows arrive unclassified; the classifier suggests their accounts."""
+    return [
+        _PreparedTxn(
+            txn_date=t.txn_date,
+            description=t.description,
+            amount=t.amount,
+            suggested_account_code=None,
+            classifier_confidence=Decimal("0"),
+            is_flagged=False,
         )
-        prepared.append(
-            _PreparedTxn(
-                txn_date=t.txn_date,
-                description=t.description,
-                amount=t.amount,
-                suggested_account_code=suggested,
-                classifier_confidence=confidence,
-                is_flagged=False,
-            )
-        )
-    return prepared
+        for t in txns
+    ]
 
 
-async def _prepare_paystub_lines(
-    db: AsyncSession,
+def _prepare_paystub_lines(
     paystubs: ExtractedPaystubs,
     source_account_code: int | None,
+    rules: list[tuple[re.Pattern[str], int]],
 ) -> list[_PreparedTxn]:
     prepared: list[_PreparedTxn] = []
     for paystub in paystubs.paystubs:
@@ -368,20 +351,19 @@ async def _prepare_paystub_lines(
                     )
                 )
                 continue
-            suggested, confidence = await suggest_for_paystub_line(db, line.label)
+            suggested = match_paystub_line(rules, line.label)
             if suggested is None:
                 logger.warning(
                     "No paystub_mapping match for label %r — line will be flagged for review",
                     line.label,
                 )
-            signed = _signed_paystub_amount(line)
             prepared.append(
                 _PreparedTxn(
                     txn_date=paystub.pay_date,
                     description=line.label,
-                    amount=signed,
+                    amount=_signed_paystub_amount(line),
                     suggested_account_code=suggested,
-                    classifier_confidence=confidence,
+                    classifier_confidence=Decimal("1.000") if suggested else Decimal("0"),
                     is_flagged=suggested is None,
                 )
             )
@@ -397,10 +379,7 @@ _MORTGAGE_COMPONENTS: list[tuple[str, str, int]] = [
 ]
 
 
-def _prepare_mortgage_lines(
-    mortgage: ExtractedMortgage,
-    period_id: uuid.UUID,
-) -> list[_PreparedTxn]:
+def _prepare_mortgage_lines(mortgage: ExtractedMortgage) -> list[_PreparedTxn]:
     prepared: list[_PreparedTxn] = []
     for field, description, account_code in _MORTGAGE_COMPONENTS:
         amount = getattr(mortgage, field)
@@ -433,7 +412,7 @@ def _signed_paystub_amount(line: PaystubLine) -> Decimal:
 _ZERO = Decimal("0")
 
 
-async def _post_opening_balances(db: AsyncSession, document: Document) -> int:
+async def _post_opening_balances(db: AsyncSession, document: Document, data: bytes) -> int:
     """Read the opening-balances XLSX and write one balanced JournalEntry.
 
     Sign convention in the workbook:
@@ -443,12 +422,7 @@ async def _post_opening_balances(db: AsyncSession, document: Document) -> int:
     The reader only checks shape; we validate sign-vs-account-type here so a
     user-facing ParseError carries the offending account.
     """
-    extension = Path(document.file_name).suffix.lower()
-    if extension != ".xlsx":
-        raise ParseError(
-            f"Opening balances must be uploaded as .xlsx (got {extension})"
-        )
-    rows = read_opening_balances_xlsx(await read_file(document), document.file_name)
+    rows = read_opening_balances_xlsx(data, document.file_name)
 
     period = await db.get(Period, document.period_id)
     if period is None:

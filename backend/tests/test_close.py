@@ -271,10 +271,6 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
         await session.commit()
         await session.refresh(doc)
 
-    monkeypatch.setattr(
-        "app.workflows.close.extract_pdf_text",
-        lambda data, name: "stub paystub text",
-    )
     stub_agent(monkeypatch, router_agent,
         AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
@@ -291,7 +287,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
     # Also stub the paystub extractor — parse path will try to run it.
     from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
     monkeypatch.setattr(
-        "app.services.parse.extract_pdf_text", lambda data, name: "stub paystub text"
+        "app.services.file_readers.extract_pdf_text", lambda data, name: "stub paystub text"
     )
     stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(paystubs=[
@@ -417,11 +413,199 @@ async def test_orchestrate_no_pending_documents_is_noop(
     called.assert_not_awaited()
 
 
+# ── ingest efficiency ────────────────────────────────────────────────────────
+#
+# Each file is read and decoded once, the model calls run concurrently (capped),
+# and the account queries don't grow with the documents' lines.
+
+
+async def _pdf_docs(session_factory, period, store, names, document_type="bank_statement"):
+    docs = []
+    async with session_factory() as session:
+        for name in names:
+            key = f"{period.period_id}/{name}"
+            store.files[key] = b"%PDF-1.4 placeholder"
+            doc = Document(
+                period_id=period.period_id,
+                document_type=document_type,
+                file_name=name,
+                storage_key=key,
+                source_account_code=100101,
+                parse_status="pending",
+            )
+            session.add(doc)
+            docs.append(doc)
+        await session.commit()
+    return docs
+
+
+def _route_all(monkeypatch, docs, resolved_type="bank_statement"):
+    stub_agent(monkeypatch, router_agent, AsyncMock(return_value=RoutingPlan(steps=[
+        DocumentPlan(
+            document_id=d.document_id,
+            resolved_type=resolved_type,
+            type_reason="ok",
+            resolved_source_account_code=100101,
+            source_account_reason="Checking account.",
+        )
+        for d in docs
+    ])))
+
+
+async def test_ingest_reads_and_decodes_each_file_once(
+    session_factory, open_period, store, monkeypatch
+):
+    from app.agents.statement import ExtractedStatement, statement_agent
+    from app.services import file_readers
+
+    docs = await _pdf_docs(session_factory, open_period, store, ["a.pdf", "b.pdf"])
+    reads, decodes = [], []
+    real_read = store.read
+
+    async def counting_read(key):
+        reads.append(key)
+        return await real_read(key)
+
+    def counting_decode(data, name):
+        decodes.append(name)
+        return "01/05 COFFEE 5.00"
+
+    monkeypatch.setattr(store, "read", counting_read)
+    monkeypatch.setattr(file_readers, "extract_pdf_text", counting_decode)
+    _route_all(monkeypatch, docs)
+    stub_agent(monkeypatch, statement_agent, AsyncMock(return_value=ExtractedStatement(transactions=[])))
+    monkeypatch.setattr(classify_service, "classify_period", AsyncMock(return_value=0))
+
+    async with session_factory() as session:
+        result = await _run(session, open_period.period_id)
+
+    assert result.parsed == 2
+    assert sorted(reads) == sorted(d.storage_key for d in docs)
+    assert sorted(decodes) == ["a.pdf", "b.pdf"]
+
+
+async def test_ingest_runs_extractions_concurrently_and_saves_in_order(
+    session_factory, open_period, store, monkeypatch
+):
+    import asyncio
+
+    from app.agents.statement import ExtractedStatement, ExtractedTxn, statement_agent
+    from app.services import file_readers
+
+    names = ["a.pdf", "b.pdf", "c.pdf"]
+    docs = await _pdf_docs(session_factory, open_period, store, names)
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: f"FILE {name}")
+    _route_all(monkeypatch, docs)
+    monkeypatch.setattr(classify_service, "classify_period", AsyncMock(return_value=0))
+
+    in_flight = 0
+    peak = 0
+    all_started = asyncio.Event()
+    started = 0
+
+    async def extractor(prompt):
+        nonlocal in_flight, peak, started
+        in_flight += 1
+        started += 1
+        peak = max(peak, in_flight)
+        if started == len(names):
+            all_started.set()
+        # Each call waits for the others: run one at a time, this would time out.
+        await asyncio.wait_for(all_started.wait(), timeout=2)
+        in_flight -= 1
+        return ExtractedStatement(transactions=[
+            ExtractedTxn(txn_date=date(2026, 1, 5), description=prompt, amount=Decimal("-1.00"))
+        ])
+
+    stub_agent(monkeypatch, statement_agent, extractor)
+
+    events = []
+    async with session_factory() as session:
+        async for event in close.ingest(session, await session.get(Period, open_period.period_id)):
+            events.append(event)
+
+    assert peak == len(names)
+    assert [e["file_name"] for e in events if e["event"] == "parsed"] == names
+    async with session_factory() as session:
+        rows = (await session.scalars(select(RawTransaction))).all()
+    assert len(rows) == len(names)
+
+
+async def test_a_term_learned_from_one_document_is_redacted_from_the_next(
+    session_factory, open_period, store, monkeypatch
+):
+    from app.agents.statement import ExtractedStatement, statement_agent
+    from app.services import file_readers
+
+    docs = await _pdf_docs(session_factory, open_period, store, ["first.pdf", "second.pdf"])
+    texts = {
+        # The name above an address is what the rules learn.
+        "first.pdf": "JANE Q DOE\n1234 N MAIN ST\nSPRINGFIELD, IL 62704\n01/05 COFFEE 5.00\n",
+        # An unlabelled mention the rules alone wouldn't catch.
+        "second.pdf": "01/09 ZELLE FROM JANE Q DOE 40.00\n",
+    }
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: texts[name])
+    _route_all(monkeypatch, docs)
+    extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
+    stub_agent(monkeypatch, statement_agent, extractor)
+    monkeypatch.setattr(classify_service, "classify_period", AsyncMock(return_value=0))
+
+    async with session_factory() as session:
+        await _run(session, open_period.period_id)
+
+    prompts = [c.args[0] for c in extractor.await_args_list]
+    assert len(prompts) == 2
+    assert all("JANE Q DOE" not in p for p in prompts)
+    assert any("ZELLE FROM" in p for p in prompts)
+
+
+async def test_account_queries_do_not_grow_with_paystub_lines(
+    session_factory, db_engine, open_period, store, monkeypatch
+):
+    from sqlalchemy import event
+
+    from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
+    from app.services import file_readers
+
+    async with session_factory() as session:
+        session.add(Account(account_code=500101, account_name="Medical", account_type="Expense",
+                            sub_category="Health", normal_balance="debit", paystub_mapping="INS MED *"))
+        await session.commit()
+    docs = await _pdf_docs(session_factory, open_period, store, ["paystub.pdf"], "paystub")
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: "stub paystub text")
+    _route_all(monkeypatch, docs, "paystub")
+    lines = [PaystubLine(label=f"INS MED {i}", amount=Decimal("10"), kind="deduction") for i in range(30)]
+    stub_agent(monkeypatch, paystub_agent, AsyncMock(return_value=ExtractedPaystubs(paystubs=[
+        ExtractedPaystub(pay_date=date(2026, 1, 15), lines=lines,
+                         gross_pay=Decimal("300"), net_pay=Decimal("0")),
+    ])))
+
+    account_queries = []
+
+    def count(conn, cursor, statement, *args):
+        if "FROM accounts" in statement:
+            account_queries.append(statement)
+
+    event.listen(db_engine.sync_engine, "before_cursor_execute", count)
+    try:
+        async with session_factory() as session:
+            result = await _run(session, open_period.period_id)
+    finally:
+        event.remove(db_engine.sync_engine, "before_cursor_execute", count)
+
+    assert result.parsed == 1
+    # The router's chart of accounts and the parse context: two, however many lines.
+    assert len(account_queries) == 2
+    async with session_factory() as session:
+        rows = (await session.scalars(select(RawTransaction))).all()
+    assert {r.suggested_account_code for r in rows} == {500101}
+
+
 # ── digest scrubbing ─────────────────────────────────────────────────────────
 #
 # The 2500-char peek is the highest-PII payload in the pipeline: the top of a
 # statement is exactly where the holder's name, address, and full account number
-# sit. These tests need no DB — `_build_digest` only reads the file from the store.
+# sit. These tests need no DB — the digest only reads the file from the store.
 
 
 async def _digest_for(store, name: str, contents: str, keep_terms=(), redact_terms=()):
@@ -435,7 +619,7 @@ async def _digest_for(store, name: str, contents: str, keep_terms=(), redact_ter
         storage_key=key,
         parse_status="pending",
     )
-    return await close._build_digest(doc, keep_terms, redact_terms)
+    return close._build_digest(doc, await close._read(doc), keep_terms, redact_terms)
 
 
 async def test_csv_digest_peek_is_scrubbed(store):

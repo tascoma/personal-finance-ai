@@ -21,6 +21,10 @@ GATEWAY_PREFIX = "gateway/"
 # Every agent uses this model. Change it here to switch; documents record it as `llm_model`.
 AGENT_MODEL = "gateway/anthropic:claude-haiku-5-5"
 
+# How many model calls one ingest or classify run has in flight at once, so a month of
+# documents doesn't flood the gateway.
+MODEL_CONCURRENCY = 4
+
 
 class ModelConfigError(Exception):
     """The gateway key is missing, or a model name doesn't go through the gateway."""

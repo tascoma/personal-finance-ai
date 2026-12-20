@@ -17,9 +17,10 @@ Ingest commits per document, so one bad file doesn't undo the others; every othe
 step is one transaction that either finishes or changes nothing.
 """
 
+import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Sequence
 from datetime import timedelta
 from pathlib import Path
 
@@ -27,8 +28,8 @@ from fastapi import BackgroundTasks
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.models import AGENT_MODEL, AgentError, get_model
-from app.agents.router import AccountChoice, DocumentDigest, RoutingPlan, router_agent
+from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
+from app.agents.router import AccountChoice, DocumentDigest, DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -48,15 +49,9 @@ from app.services import period as period_service
 from app.services import reconciliation as recon_service
 from app.services import scrub
 from app.services import stated_balance as stated_balance_service
-from app.services import term as term_service
 from app.services import transaction as transaction_service
 from app.services.document import mark_parse_failed, read_file
-from app.services.file_readers import (
-    ParseError,
-    extract_csv_rows,
-    extract_pdf_text,
-    extract_xlsx_rows,
-)
+from app.services.file_readers import Decoded, ParseError, decode
 from app.services.scrub import PrivateTerm, redact_columns
 
 logger = logging.getLogger(__name__)
@@ -73,81 +68,69 @@ PDF_PEEK_CHARS = 2500
 TABULAR_PEEK_ROWS = 15
 
 
-async def _build_digest(
+async def _read(document: Document) -> Decoded | ParseError:
+    """Download and decode a file once: the router's peek and the parse both use the result.
+
+    A file that can't be read comes back as its ParseError, for the peek to quote
+    and the parse to fail with.
+    """
+    try:
+        return decode(await read_file(document), document.file_name)
+    except ParseError as exc:
+        logger.warning(
+            "Could not read document %s (%s): %s", document.document_id, document.file_name, exc
+        )
+        return exc
+    except Exception as exc:
+        logger.exception("Unexpected error reading document %s (%s)", document.document_id, document.file_name)
+        return ParseError(f"error reading file: {exc}")
+
+
+def _peek(decoded: Decoded) -> str:
+    """The start of a decoded file, with identifier columns masked by header name.
+
+    Masking by header happens before the peek is even rendered: the pattern rules
+    that run later need 9+ digits to fire, so a 7- or 8-digit account number would
+    otherwise reach the prompt in full.
+    """
+    if decoded.pdf_text is not None:
+        return decoded.pdf_text[:PDF_PEEK_CHARS]
+    if decoded.csv_rows is not None:
+        rows = decoded.csv_rows
+        headers = list(rows[0].keys())
+        cells, _ = redact_columns(headers, [[r.get(h) for h in headers] for r in rows[:TABULAR_PEEK_ROWS]])
+        return "\n".join(
+            ", ".join(f"{h}={v}" for h, v in zip(headers, row, strict=False)) for row in cells
+        )
+    rows_x = decoded.xlsx_rows or [[]]
+    headers_x = [str(c) if c is not None else "" for c in rows_x[0]]
+    cells_x, _ = redact_columns(headers_x, rows_x[1:TABULAR_PEEK_ROWS])
+    return "\n".join([" | ".join(headers_x)] + [" | ".join(row) for row in cells_x])
+
+
+def _build_digest(
     document: Document,
+    decoded: Decoded | ParseError,
     keep_terms: Sequence[str] = (),
     redact_terms: Sequence[PrivateTerm] = (),
 ) -> DocumentDigest:
-    """Read a small content peek from storage for the router's routing decision.
+    """A small, redacted peek at the file for the router's routing decision.
 
     The peek is the highest-PII payload in the pipeline — the top of a statement
     is exactly where the account holder's name, mailing address, and full account
     number sit — so it is redacted before it leaves. `keep_terms` protects the
     institution and product names the router matches on.
     """
-    name = document.file_name
-    extension = Path(name).suffix.lower()
-    peek = ""
-    read_failed = False
-    try:
-        data = await read_file(document) if extension in (".pdf", ".csv", ".xlsx") else b""
-        if extension == ".pdf":
-            text = extract_pdf_text(data, name)
-            peek = text[:PDF_PEEK_CHARS]
-        elif extension == ".csv":
-            rows = extract_csv_rows(data, name)
-            headers = list(rows[0].keys())
-            # Identifier columns are masked by header name before the peek is even
-            # rendered. The pattern rules that run later need 9+ digits to fire, so a
-            # 7- or 8-digit account number would otherwise reach the prompt in full.
-            cells, _ = redact_columns(
-                headers, [[r.get(h) for h in headers] for r in rows[:TABULAR_PEEK_ROWS]]
+    if isinstance(decoded, ParseError):
+        peek = f"(could not read file: {decoded})"
+    else:
+        peek = _peek(decoded)
+        if not peek.strip():
+            logger.warning(
+                "Digest peek for document %s (%s) is empty — router will only see the filename",
+                document.document_id,
+                document.file_name,
             )
-            peek = "\n".join(
-                ", ".join(f"{h}={v}" for h, v in zip(headers, row, strict=False))
-                for row in cells
-            )
-        elif extension == ".xlsx":
-            rows_x = extract_xlsx_rows(data, name)
-            headers_x = [str(c) if c is not None else "" for c in rows_x[0]]
-            cells_x, _ = redact_columns(headers_x, rows_x[1:TABULAR_PEEK_ROWS])
-            peek = "\n".join(
-                [" | ".join(headers_x)] + [" | ".join(row) for row in cells_x]
-            )
-        else:
-            peek = f"(unsupported extension: {extension})"
-            read_failed = True
-    except ParseError as exc:
-        logger.warning(
-            "ParseError reading digest peek for document %s (%s): %s",
-            document.document_id,
-            document.file_name,
-            exc,
-        )
-        peek = f"(could not read file: {exc})"
-        read_failed = True
-    except Exception as exc:
-        logger.exception(
-            "Unexpected error reading digest peek for document %s (%s)",
-            document.document_id,
-            document.file_name,
-        )
-        peek = f"(error reading file: {exc})"
-        read_failed = True
-
-    if not read_failed and not peek.strip():
-        logger.warning(
-            "Digest peek for document %s (%s) is empty — router will only see the filename",
-            document.document_id,
-            document.file_name,
-        )
-    elif not read_failed:
-        logger.info(
-            "Built digest for document %s (%s): %d chars of content peek",
-            document.document_id,
-            document.file_name,
-            len(peek),
-        )
 
     # Scrub after the peek is already sliced so the regex work stays bounded
     # by PDF_PEEK_CHARS rather than running over the whole document.
@@ -161,15 +144,12 @@ async def _build_digest(
         document.file_name, "description", keep_terms=keep_terms, redact_terms=redact_terms
     )
     logger.info(
-        "Scrubbed digest peek for document %s: %s",
-        document.document_id,
-        report.summary(),
+        "Built digest for document %s: %d chars, %s", document.document_id, len(peek), report.summary()
     )
-
     return DocumentDigest(
         document_id=document.document_id,
         file_name=file_name,
-        file_extension=extension,
+        file_extension=Path(document.file_name).suffix.lower(),
         content_peek=peek,
     )
 
@@ -228,9 +208,13 @@ async def _record_parse_failure(db: AsyncSession, document_id: uuid.UUID) -> Non
 
 
 async def _parse_one(
-    db: AsyncSession, document_id: uuid.UUID, file_name: str, document_type: str
+    db: AsyncSession,
+    document_id: uuid.UUID,
+    file_name: str,
+    document_type: str,
+    work: Awaitable[int],
 ) -> dict:
-    """Parse one document and commit, or mark it failed. Returns the `parsed` event's fields.
+    """Run one document's parse writes and commit, or mark it failed. Returns the `parsed` event's fields.
 
     A savepoint per document: a failure undoes only this document's rows, and the
     other pending documents stay loaded in the session. A refused input's message
@@ -238,7 +222,7 @@ async def _parse_one(
     """
     try:
         async with db.begin_nested():
-            txn_count = await parse_service.parse_document(db, document_id)
+            txn_count = await work
         await db.commit()
         return {"status": "complete", "txn_count": txn_count}
     except ParseError as exc:
@@ -253,6 +237,38 @@ async def _parse_one(
         )
         await _record_parse_failure(db, document_id)
         return {"status": "failed"}
+
+
+async def _prepare(
+    db: AsyncSession, doc: Document, file: Decoded | ParseError, ctx: parse_service.ParseContext
+) -> parse_service.Job | dict:
+    """`parse.prepare` in a savepoint. Returns the job, or the failed `parsed` event's fields."""
+    try:
+        if isinstance(file, ParseError):
+            raise file
+        async with db.begin_nested():
+            return await parse_service.prepare(db, doc, file, ctx)
+    except ParseError as exc:
+        logger.warning("Document %s (%s) can't be parsed: %s", doc.document_id, doc.file_name, exc)
+        await mark_parse_failed(db, doc.document_id)
+        return {"status": "failed", "error": str(exc)}
+    except Exception:
+        logger.exception("Unexpected error preparing document %s (%s)", doc.document_id, doc.file_name)
+        await mark_parse_failed(db, doc.document_id)
+        return {"status": "failed"}
+
+
+async def _save(
+    db: AsyncSession, job: parse_service.Job, extraction: Awaitable[parse_service.Extraction]
+) -> int:
+    try:
+        result = await extraction
+    except ParseError:
+        raise
+    except Exception as exc:
+        logger.error("Extraction failed for document %s", job.document_id, exc_info=True)
+        raise ParseError(f"Unexpected parse failure: {exc}") from exc
+    return await parse_service.save(db, job, result)
 
 
 async def _classify(db: AsyncSession, period_id: uuid.UUID) -> int:
@@ -318,9 +334,12 @@ async def ingest(
     # Accounts load first: their names are the scrubber's keep_terms, so an
     # institution or product name is never redacted out of a digest peek.
     account_choices, accounts_by_code = await _load_account_choices(db)
-    keep_terms = [c.account_name for c in account_choices]
-    redact_terms = await term_service.load(db)
-    digests = [await _build_digest(d, keep_terms, redact_terms) for d in pending]
+    ctx = await parse_service.load_context(db)
+    # Every file is downloaded and decoded once, here; the parse reuses it.
+    files = dict(zip(docs_by_id, await asyncio.gather(*(_read(d) for d in pending)), strict=True))
+    digests = [
+        _build_digest(d, files[d.document_id], ctx.keep_terms, ctx.redact_terms) for d in pending
+    ]
 
     logger.info(
         "Calling router for period %s with %d pending docs and %d active accounts",
@@ -375,59 +394,17 @@ async def ingest(
         yield {"event": "parsed", "file_name": d.file_name, "status": "failed"}
         failed += 1
 
-    total_planned = len(plan.steps)
-    for i, step in enumerate(plan.steps):
+    # First, in order on the session: apply the router's decisions and prepare each
+    # document. Preparing redacts what the model will read and learns new private
+    # terms, so it stays sequential: a term found in one document is redacted from
+    # the next before any model sees either.
+    outcomes: list[tuple[Document, str, parse_service.Job | dict]] = []
+    for step in plan.steps:
         doc = docs_by_id.get(step.document_id)
         if doc is None:
-            logger.warning(
-                "Router returned unknown document_id %s — skipping", step.document_id
-            )
+            logger.warning("Router returned unknown document_id %s — skipping", step.document_id)
             continue
-
-        doc_id = doc.document_id
-        file_name = doc.file_name
-
-        yield {
-            "event": "parsing",
-            "file_name": file_name,
-            "index": i + 1,
-            "total": total_planned,
-        }
-
-        if step.resolved_type != doc.document_type:
-            logger.info(
-                "Router reclassified document %s: %s → %s (reason: %s)",
-                doc.document_id,
-                doc.document_type,
-                step.resolved_type,
-                step.type_reason,
-            )
-            doc.document_type = step.resolved_type
-
-        resolved_code: int | None = step.resolved_source_account_code
-        if resolved_code is not None:
-            account = accounts_by_code.get(resolved_code)
-            if account is None:
-                logger.warning(
-                    "Router returned unknown account_code %s for document %s — treating as unresolved",
-                    resolved_code,
-                    doc.document_id,
-                )
-                resolved_code = None
-            else:
-                if doc.source_account_code != account.account_code:
-                    logger.info(
-                        "Router set source_account_code=%s on document %s (reason: %s)",
-                        account.account_code,
-                        doc.document_id,
-                        step.source_account_reason,
-                    )
-                    doc.source_account_code = account.account_code
-
-        await db.commit()
-
-        if resolved_code is None and step.resolved_type != "opening_balances":
-            needs_review += 1
+        if not _apply_routing(doc, step, accounts_by_code) and step.resolved_type != "opening_balances":
             logger.warning(
                 "Document %s (%s) needs review: orchestrator could not resolve a source account "
                 "(resolved_type=%s, source_account_reason=%r)",
@@ -436,30 +413,46 @@ async def ingest(
                 step.resolved_type,
                 step.source_account_reason,
             )
-            yield {
-                "event": "parsed",
-                "file_name": file_name,
-                "index": i + 1,
-                "total": total_planned,
-                "status": "needs_review",
-            }
+            outcomes.append((doc, step.resolved_type, {"status": "needs_review"}))
             continue
-
         if step.resolved_type in CLASSIFIED_TYPES:
             any_classifier_requested = True
+        outcomes.append((doc, step.resolved_type, await _prepare(db, doc, files[doc.document_id], ctx)))
+    await db.commit()
 
-        result = await _parse_one(db, doc_id, file_name, step.resolved_type)
-        if result["status"] == "complete":
-            parsed += 1
-        else:
-            failed += 1
-        yield {
-            "event": "parsed",
-            "file_name": file_name,
-            "index": i + 1,
-            "total": total_planned,
-            **result,
-        }
+    # Then the model calls, concurrently and capped; they hold no session.
+    limit = asyncio.Semaphore(MODEL_CONCURRENCY)
+
+    async def extract(job: parse_service.Job) -> parse_service.Extraction:
+        async with limit:
+            return await parse_service.extract(job, ctx)
+
+    tasks = {
+        job.document_id: asyncio.create_task(extract(job))
+        for _, _, job in outcomes
+        if isinstance(job, parse_service.Job)
+    }
+
+    # Last, in order on the session again: save each document as its extraction lands.
+    total_planned = len(outcomes)
+    try:
+        for i, (doc, document_type, outcome) in enumerate(outcomes):
+            file_name = doc.file_name
+            yield {"event": "parsing", "file_name": file_name, "index": i + 1, "total": total_planned}
+            if isinstance(outcome, parse_service.Job):
+                work = _save(db, outcome, tasks[outcome.document_id])
+                outcome = await _parse_one(db, outcome.document_id, file_name, document_type, work)
+            if outcome["status"] == "complete":
+                parsed += 1
+            elif outcome["status"] == "needs_review":
+                needs_review += 1
+            else:
+                failed += 1
+            yield {"event": "parsed", "file_name": file_name, "index": i + 1, "total": total_planned, **outcome}
+    finally:
+        # The client went away mid-stream: don't leave model calls running.
+        for task in tasks.values():
+            task.cancel()
 
     classifier_updated = 0
     if any_classifier_requested and parsed > 0:
@@ -474,6 +467,40 @@ async def ingest(
         "classifier_ran": any_classifier_requested and parsed > 0,
         "classifier_updated": classifier_updated,
     }
+
+
+def _apply_routing(doc: Document, step: DocumentPlan, accounts_by_code: dict[int, Account]) -> bool:
+    """Set the router's type and source account on the document. False if no account resolved."""
+    if step.resolved_type != doc.document_type:
+        logger.info(
+            "Router reclassified document %s: %s → %s (reason: %s)",
+            doc.document_id,
+            doc.document_type,
+            step.resolved_type,
+            step.type_reason,
+        )
+        doc.document_type = step.resolved_type
+
+    code = step.resolved_source_account_code
+    if code is None:
+        return False
+    account = accounts_by_code.get(code)
+    if account is None:
+        logger.warning(
+            "Router returned unknown account_code %s for document %s — treating as unresolved",
+            code,
+            doc.document_id,
+        )
+        return False
+    if doc.source_account_code != account.account_code:
+        logger.info(
+            "Router set source_account_code=%s on document %s (reason: %s)",
+            account.account_code,
+            doc.document_id,
+            step.source_account_reason,
+        )
+        doc.source_account_code = account.account_code
+    return True
 
 
 # ── one document ─────────────────────────────────────────────────────────────
@@ -505,7 +532,10 @@ async def _ingest_one(
     file_name, document_type = doc.file_name, doc.document_type
     yield {"event": "planned", "doc_count": 1}
     yield {"event": "parsing", "file_name": file_name, "index": 1, "total": 1}
-    result = await _parse_one(db, document_id, file_name, document_type)
+    result = await _parse_one(
+        db, document_id, file_name, document_type,
+        parse_service.parse_document(db, document_id),
+    )
     yield {"event": "parsed", "file_name": file_name, "index": 1, "total": 1, **result}
 
     complete = result["status"] == "complete"

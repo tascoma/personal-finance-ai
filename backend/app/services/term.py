@@ -83,12 +83,13 @@ async def delete(db: AsyncSession, term_id: uuid.UUID) -> bool:
 
 async def learn(
     db: AsyncSession, detected: Iterable[PrivateTerm], keep_terms: Sequence[str]
-) -> None:
+) -> list[PrivateTerm]:
     """Save values the scrubber's rules were sure of, so they're caught everywhere.
 
     A value that equals or contains an account name is skipped: it would redact
     the name the router matches on. Adds to the caller's transaction; the caller
-    commits. Logs a count only.
+    commits. Logs a count only. Returns the values it kept, so a run already
+    holding the terms in memory can redact them from its next document.
     """
     keep = [k.lower() for k in keep_terms if k]
     new = [
@@ -99,7 +100,7 @@ async def learn(
         and len(t.value) >= (MIN_NUMBER_DIGITS if t.kind == "number" else MIN_NAME_LENGTH)
     ]
     if not new:
-        return
+        return []
     result = await db.execute(
         insert(Term)
         .values([{"term": t.value, "kind": t.kind, "source": "detected"} for t in new])
@@ -107,3 +108,4 @@ async def learn(
     )
     if result.rowcount:
         logger.info("Learned %d private terms from a document", result.rowcount)
+    return new
