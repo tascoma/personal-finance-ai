@@ -5,7 +5,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | Plan | Status |
 |---|---|
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
-| [Render services](render-services.md) | In progress (services created, dashboard settings left) |
+| [Render services](render-services.md) | In progress (Blueprint adopted; prod settings at the auth release, iOS builds left) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
 | [Document storage](document-storage.md) | In progress (deployed; staging check left) |
 | [Supabase Auth](supabase-auth.md) | In progress (backend and web on `feat/supabase-auth`; users, iOS and Render left) |
@@ -26,12 +26,14 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Gateway, Logfire, storage and database variables set on both backends
 - [x] `main` deployed to both backends; `/health` returns 200
 - [x] Repo config points at the new URLs (`render.yaml`, READMEs, iOS xcconfigs)
-- [ ] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
+- [x] Blueprint `exs-dcjj3btbedkc73fqo0c0` adopts all four services (auto-sync off)
+- [x] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
 - [x] Migrations on deploy: prod pre-deploy command, staging build command
-- [ ] Backends: staging start command and `/health`; prod build command `--no-dev` (prod start command and `/health` done)
+- [x] Staging backend: start command and `/api/health`
+- [ ] Prod backend, at the auth release: build `--no-dev`, start without `--workers 1`, `/api/health`
 - [x] Prod backend and frontend: auto-deploy off
-- [ ] Staging: deploy after CI passes (now on every commit)
-- [ ] Prod frontend build command: `npm ci && npm run build`
+- [x] Staging: deploy after CI passes
+- [ ] Prod frontend build command `npm ci && npm run build`, at the auth release
 - [ ] iOS: new Staging and Release builds against the new URLs
 
 **Environments** ([plan](environments.md))
