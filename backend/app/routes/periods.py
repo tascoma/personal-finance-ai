@@ -5,16 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
-from app.dependencies.period import ExistingPeriod, OpenPeriod
+from app.dependencies.period import ExistingPeriod
 from app.schemas.api_responses import (
     OperationResult,
     PeriodDetailResponse,
-    StatedBalanceItem,
 )
 from app.schemas.period import PeriodCreate, PeriodRead
 from app.services import document as document_service
 from app.services import period as period_service
-from app.services import stated_balance as stated_balance_service
 
 logger = logging.getLogger(__name__)
 
@@ -80,19 +78,4 @@ async def delete_period(
     await db.commit()
     await document_service.remove_files(storage_keys)
     logger.info("Deleted period %s", period_id)
-    return OperationResult(ok=True)
-
-
-@router.post("/{period_id}/balances")
-async def upsert_balances(
-    db: DbSession,
-    period_id: uuid.UUID,
-    body: list[StatedBalanceItem],
-    period: OpenPeriod,
-) -> OperationResult:
-    try:
-        await period_service.upsert_balances(db, period_id, body)
-    except (period_service.PeriodError, stated_balance_service.BalanceError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await db.commit()
     return OperationResult(ok=True)

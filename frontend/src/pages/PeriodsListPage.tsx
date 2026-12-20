@@ -44,7 +44,7 @@ export default function PeriodsListPage() {
         <PageHeader
           eyebrow="Workflow"
           title="Monthly close"
-          subtitle="Each calendar month progresses through a four-stage close."
+          subtitle="Each month is open until you close it in the guided close."
           actions={
             <div className="row gap-2">
               <div className="field-group">

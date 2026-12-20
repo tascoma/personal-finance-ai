@@ -826,7 +826,8 @@ async def finish(db: AsyncSession, period: Period) -> None:
     """Closing entries, the equity rollup and `closed`, in one transaction.
 
     Refuses unless every earlier step is done, naming what's left (for reconcile,
-    the accounts with gaps). Entries already posted by hand are not posted twice.
+    the accounts with gaps). Entries already posted, in a month reopened after
+    closing, are not posted twice.
     """
     state = await get_state(db, period)
     for step in state.steps[:-1]:

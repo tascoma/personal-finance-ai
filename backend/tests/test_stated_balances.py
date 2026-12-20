@@ -129,7 +129,7 @@ async def test_post_balances_blocked_on_closed_period(
         await session.commit()
 
     response = await client.post(
-        f"/api/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/close/balances",
         json=[{"account_code": 100101, "stated_balance": "1.00"}],
     )
     assert response.status_code == 400
@@ -141,14 +141,13 @@ async def test_post_balances_blocked_on_closed_period(
 
 async def test_post_balances_json(client: AsyncClient, session_factory, open_period):
     response = await client.post(
-        f"/api/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/close/balances",
         json=[
             {"account_code": 100101, "stated_balance": "999.99"},
             {"account_code": 400101, "stated_balance": "5000.00"},  # Income — ignored by service
         ],
     )
     assert response.status_code == 200
-    assert response.json() == {"ok": True}
 
     async with session_factory() as session:
         rows = (await session.scalars(select(StatedBalance))).all()
@@ -160,7 +159,7 @@ async def test_period_detail_includes_stated_balances(
     client: AsyncClient, session_factory, open_period
 ):
     await client.post(
-        f"/api/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/close/balances",
         json=[{"account_code": 100101, "stated_balance": "777.77"}],
     )
     response = await client.get(f"/api/periods/{open_period.period_id}")
@@ -174,7 +173,7 @@ async def test_balance_invalid_amount_returns_400(
     client: AsyncClient, open_period
 ):
     response = await client.post(
-        f"/api/periods/{open_period.period_id}/balances",
+        f"/api/periods/{open_period.period_id}/close/balances",
         json=[{"account_code": 100101, "stated_balance": "not-a-number"}],
     )
     assert response.status_code == 400

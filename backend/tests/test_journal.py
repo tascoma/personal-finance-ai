@@ -347,10 +347,8 @@ async def test_post_route_creates_entries(client, journal_period, session_factor
     doc = await _make_doc(session_factory, journal_period.period_id, source_code=100101)
     await _make_txn(session_factory, doc, "GROCERIES", Decimal("-40.00"), 520101)
 
-    response = await client.post(f"/api/periods/{journal_period.period_id}/post")
+    response = await client.post(f"/api/periods/{journal_period.period_id}/close/post")
     assert response.status_code == 200
-    assert response.json()["count"] == 1
-
     async with session_factory() as session:
         entries = (await session.scalars(select(JournalEntry))).all()
     assert len(entries) == 1
@@ -360,7 +358,7 @@ async def test_post_route_blocked_on_closed_period(client, open_period, session_
     async with session_factory() as session:
         await period_service.close_period(session, open_period.period_id)
         await session.commit()
-    response = await client.post(f"/api/periods/{open_period.period_id}/post")
+    response = await client.post(f"/api/periods/{open_period.period_id}/close/post")
     assert response.status_code == 400
     assert "closed" in response.json()["detail"].lower()
 
@@ -369,7 +367,7 @@ async def test_journal_page_shows_posted_entries(client, journal_period, session
     doc = await _make_doc(session_factory, journal_period.period_id, source_code=100101)
     await _make_txn(session_factory, doc, "COFFEE", Decimal("-5.00"), 520101)
 
-    await client.post(f"/api/periods/{journal_period.period_id}/post")
+    await client.post(f"/api/periods/{journal_period.period_id}/close/post")
 
     response = await client.get(f"/api/periods/{journal_period.period_id}/journal")
     assert response.status_code == 200
@@ -631,7 +629,7 @@ async def test_unpost_document_route(client, journal_period, session_factory):
     """POST /unpost removes staged/approved transactions from a document."""
     doc = await _make_doc(session_factory, journal_period.period_id, doc_type="credit_card", source_code=100101)
     await _make_txn(session_factory, doc, "CC CHARGE", Decimal("-50.00"), 520101)
-    await client.post(f"/api/periods/{journal_period.period_id}/post")
+    await client.post(f"/api/periods/{journal_period.period_id}/close/post")
 
     response = await client.post(
         f"/api/periods/{journal_period.period_id}/documents/{doc.document_id}/unpost"

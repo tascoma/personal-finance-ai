@@ -5,12 +5,8 @@ export function fetchJournalPage(periodId: string): Promise<JournalPageResponse>
   return get<JournalPageResponse>(`/periods/${periodId}/journal`)
 }
 
-export function classifyTransactions(periodId: string): Promise<{ classified: number }> {
-  return post<{ classified: number }>(`/periods/${periodId}/classify`)
-}
-
-export function postTransactions(periodId: string): Promise<{ posted: number }> {
-  return post<{ posted: number }>(`/periods/${periodId}/post`)
+export function classifyTransactions(periodId: string): Promise<{ count: number }> {
+  return post<{ count: number }>(`/periods/${periodId}/classify`)
 }
 
 export function createManualJournalEntry(

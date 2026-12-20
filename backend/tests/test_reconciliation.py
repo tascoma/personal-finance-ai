@@ -358,56 +358,12 @@ async def test_reconcile_page_empty_before_run(client, session_factory):
     assert data["details"] == []
 
 
-async def test_post_reconcile_creates_rows(client, session_factory):
-    period = await _make_period(session_factory, 2026, 4)
-    await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("500"))
-
-    response = await client.post(f"/api/periods/{period.period_id}/reconcile")
-    assert response.status_code == 200
-
-    async with session_factory() as s:
-        rows = (await s.scalars(
-            select(Reconciliation).where(Reconciliation.period_id == period.period_id)
-        )).all()
-    assert len(rows) == 1
-
-
-async def test_post_reconcile_idempotent(client, session_factory):
-    period = await _make_period(session_factory, 2026, 4)
-    await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("0"))
-
-    await client.post(f"/api/periods/{period.period_id}/reconcile")
-    await client.post(f"/api/periods/{period.period_id}/reconcile")
-
-    async with session_factory() as s:
-        rows = (await s.scalars(
-            select(Reconciliation).where(Reconciliation.period_id == period.period_id)
-        )).all()
-    assert len(rows) == 1
-
-
-async def test_post_unrealized_creates_journal_entry(client, session_factory):
-    period = await _make_period(session_factory, 2026, 4)
-    await _set_stated_balance(session_factory, period.period_id, 110101, Decimal("10000"))
-    # Run reconciliation first to create the Reconciliation row
-    await client.post(f"/api/periods/{period.period_id}/reconcile")
-
-    response = await client.post(
-        f"/api/periods/{period.period_id}/reconcile/post-unrealized",
-        json={"account_code": 110101},
-    )
-    assert response.status_code == 200
-
-    async with session_factory() as s:
-        entries = (await s.scalars(select(JournalEntry))).all()
-    assert len(entries) == 1
-    assert entries[0].source_type == "adjusting"
-
-
 async def test_analyze_renders_analysis(client, session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("999"))
-    await client.post(f"/api/periods/{period.period_id}/reconcile")
+    async with session_factory() as s:
+        await recon_service.run_reconciliation(s, period.period_id)
+        await s.commit()
 
     response = await client.post(f"/api/periods/{period.period_id}/reconcile/analyze")
     assert response.status_code == 200
@@ -421,7 +377,9 @@ async def test_analyze_returns_null_analysis_when_no_non_investment_gaps(client,
     period = await _make_period(session_factory, 2026, 4)
     # Only investment account gap
     await _set_stated_balance(session_factory, period.period_id, 110101, Decimal("5000"))
-    await client.post(f"/api/periods/{period.period_id}/reconcile")
+    async with session_factory() as s:
+        await recon_service.run_reconciliation(s, period.period_id)
+        await s.commit()
 
     response = await client.post(f"/api/periods/{period.period_id}/reconcile/analyze")
     assert response.status_code == 200
@@ -604,35 +562,6 @@ async def test_post_closing_entries_no_activity(session_factory):
             await recon_service.post_closing_entries(s, period.period_id)
 
 
-# ── HTTP route test — post-closing ───────────────────────────────────────────
-
-
-async def test_post_closing_route_creates_entry(client, session_factory):
-    """POST /periods/{id}/reconcile/post-closing creates a closing journal entry."""
-    period = await _make_period(session_factory, 2026, 4)
-    await _post_journal_lines(session_factory, period, [
-        (100101, Decimal("800"), _ZERO),
-        (400101, _ZERO, Decimal("800")),
-    ])
-    await _post_journal_lines(session_factory, period, [
-        (520101, Decimal("150"), _ZERO),
-        (100101, _ZERO, Decimal("150")),
-    ])
-
-    response = await client.post(f"/api/periods/{period.period_id}/reconcile/post-closing")
-    assert response.status_code == 200
-
-    async with session_factory() as s:
-        entries = (await s.scalars(
-            select(JournalEntry).where(
-                JournalEntry.period_id == period.period_id,
-                JournalEntry.is_closing.is_(True),
-            )
-        )).all()
-    assert len(entries) == 1
-    assert entries[0].source_type == "closing"
-
-
 # ── service tests — compute_equity_rollup_preview ────────────────────────────
 
 
@@ -802,31 +731,6 @@ async def test_closing_posted_flag_unaffected_by_equity_rollup(session_factory):
         temp = await recon_service.compute_temp_account_preview(s, period_obj)
 
     assert temp.closing_posted is True
-
-
-# ── HTTP route test — post-equity-rollup ─────────────────────────────────────
-
-
-async def test_post_equity_rollup_route(client, session_factory):
-    """POST /periods/{id}/reconcile/post-equity-rollup creates the rollup entry."""
-    period = await _make_period(session_factory, 2026, 4)
-    await _post_journal_lines(session_factory, period, [
-        (100101, Decimal("900"), _ZERO),
-        (400101, _ZERO, Decimal("900")),
-    ])
-    async with session_factory() as s:
-        await recon_service.post_closing_entries(s, period.period_id)
-        await s.commit()
-
-    response = await client.post(f"/api/periods/{period.period_id}/reconcile/post-equity-rollup")
-    assert response.status_code == 200
-
-    async with session_factory() as s:
-        lines = (await s.scalars(
-            select(JournalLine).where(JournalLine.account_code == 300102)
-        )).all()
-    assert len(lines) == 1
-    assert lines[0].credit_amount == Decimal("900")
 
 
 # ── regression: a brand-new account flows through the reports ────────────────

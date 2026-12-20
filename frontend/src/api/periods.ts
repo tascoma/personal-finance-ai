@@ -3,7 +3,6 @@ import type {
   Period,
   PeriodCreate,
   PeriodDetailResponse,
-  StatedBalanceItem,
 } from '../types'
 
 export function fetchPeriods(): Promise<Period[]> {
@@ -24,8 +23,4 @@ export function reopenPeriod(periodId: string): Promise<Period> {
 
 export function deletePeriod(periodId: string): Promise<{ ok: boolean }> {
   return del<{ ok: boolean }>(`/periods/${periodId}`)
-}
-
-export function saveBalances(periodId: string, balances: StatedBalanceItem[]): Promise<{ ok: boolean }> {
-  return post<{ ok: boolean }>(`/periods/${periodId}/balances`, balances)
 }
