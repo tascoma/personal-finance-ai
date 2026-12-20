@@ -43,12 +43,19 @@ Names and street addresses have no pattern a regex can find, so the scrubber red
 - needs a redeploy to change, and can't hold a term with a comma.
 
 Instead:
-- **Table** `pii_terms (term text primary key, kind text, created_at)`, with `kind` one of:
+- **Table** `pii_terms (term text primary key, kind text, source text, created_at)`, with `kind` one of:
   - `name`: names and street addresses, replaced with `[NAME]` (as today);
   - `number`: account, member and loan numbers, replaced with `[ACCT ••1234]`. The last 4 stay because the router matches statements to accounts on them. Digits match with optional spaces or dashes between them, never inside a longer number, and run before the generic long-number rule.
 - **No card numbers.** A Luhn-valid 13–19 digit value is refused with the reason: Luhn already catches every real card number, and storing one would put cardholder data in the database (PCI). Number terms are shown masked (`••1234`) once saved.
 - The migration enables RLS and revokes anon access like the other tables. It never holds values: migrations are committed.
 - **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both (terms from `pii_terms`, keep terms from accounts) and pass them in. `pii_identity_terms` and `pii_identity_term_list` leave settings, and `PII_IDENTITY_TERMS` leaves `render.yaml` and `.env.example`.
+- **Deterministic detection, so the list isn't the only defence.** Two new rules in `scrub.py`, positional like the P2P-rail rule:
+  - **Labelled names:** "Name", "Employee (Name)", "Account Holder", "Borrower", "Co-Borrower", "Cardholder", "Pay to the order of", followed by 1–4 name-shaped words on the same line → `[NAME]`.
+  - **The name above an address:** a line of 2–4 words with no digits directly above a street-address line → `[NAME]`.
+- **Learning what it finds.** A value caught by a labelled rule (labelled names, and labelled account numbers of 8 digits or fewer) is certain, so it's worth catching everywhere. `ScrubReport` gains `detected` (kept out of `summary()` and never logged); ingest saves those values to `pii_terms` with `source='detected'`, and from then on unlabelled mentions are caught too ("TRANSFER FROM JOHN DOE", a short account number in a memo). `scrub.py` still never touches the database.
+  - A detected value that equals or contains an account name (a keep term) isn't saved.
+  - The table gains `source` (`user` or `detected`); detected terms are listed as such and can be deleted.
+  - Before learning is turned on, run the new rules locally over the real documents (11 paystubs, 8 mortgage statements, 22 CSV/XLSX) and check they find the holder's name and nothing else.
 - **Editing:** a "Private terms" list on the Accounts page; `GET`, `POST` and `DELETE /pii-terms`.
 - **Fails loudly:** an empty table is a warning on the Ingest step ("No private terms set: names will reach the model"). Until step 4, the Period detail page shows it.
 - **Values:** typed once per environment in the new list, or copied from the current env var on staging and local with a one-off script. The prod→staging refresh carries them after that.
@@ -138,9 +145,9 @@ Review edits (account, approve, reject, manual entries), reopen, unpost, targete
 
 ## Steps
 
-Each step is one PR (5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
+Each step is one PR (0 is two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
 
-0. **Private terms table.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; an empty table logs and shows the warning. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
+0. **Private terms table and detection.** Two PRs. First: migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Second: the labelled-name and name-above-address rules, `ScrubReport.detected` and saving detected terms, after the local run over real documents. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; an empty table logs and shows the warning; each detection rule has cases it must catch and look-alikes it must leave (merchant names, account names, payroll labels); a detected value never appears in a log line. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
@@ -165,7 +172,8 @@ Each step is one PR (5 is three), merged and checked on staging before the next.
 
 ## Left to do
 
-- [ ] 0. Private terms table, entered on staging and prod
+- [ ] 0a. Private terms table, entered on staging and prod
+- [ ] 0b. Detection rules and learning, checked on real documents
 - [ ] 1. Dead code
 - [ ] 2. Two statuses
 - [ ] 3. Services flush, callers commit

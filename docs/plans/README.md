@@ -83,7 +83,8 @@ Not scheduled.
 - Decide whether APNs stays. `PII_IDENTITY_TERMS` moves to a table in the [close workflow](close-workflow.md) plan (step 0).
 
 **Close workflow** ([plan](close-workflow.md))
-- [ ] 0. Private terms table, entered on staging and prod
+- [ ] 0a. Private terms table, entered on staging and prod
+- [ ] 0b. Detection rules and learning, checked on real documents
 - [ ] 1. Dead code
 - [ ] 2. Two statuses
 - [ ] 3. Services flush, callers commit
