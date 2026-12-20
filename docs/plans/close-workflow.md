@@ -36,29 +36,33 @@ Where a month really is lives in the data already: pending documents, staged / a
 
 ## Decisions
 
-### Private terms in a table
-Names and street addresses have no pattern a regex can find, so the scrubber redacts them from a list of literal terms. Short account numbers slip through too: card numbers are caught by Luhn, labelled numbers ("Account Number …") and any number of 9+ digits by pattern, but an unlabelled 6–8 digit account, member or loan number reaches the model. Today that list is the `PII_IDENTITY_TERMS` env var, which:
-- fails silently: unset, the app starts and names reach the model. It's set on staging and local but not on prod;
-- must be set by hand per environment, and can't be read back through the Render MCP;
-- needs a redeploy to change, and can't hold a term with a comma.
+### Scrubbing: detection first, private terms second
 
-Instead:
-- **Table** `pii_terms (term text primary key, kind text, source text, created_at)`, with `kind` one of:
-  - `name`: names and street addresses, replaced with `[NAME]` (as today);
-  - `number`: account, member and loan numbers, replaced with `[ACCT ••1234]`. The last 4 stay because the router matches statements to accounts on them. Digits match with optional spaces or dashes between them, never inside a longer number, and run before the generic long-number rule.
-- **No card numbers.** A Luhn-valid 13–19 digit value is refused with the reason: Luhn already catches every real card number, and storing one would put cardholder data in the database (PCI). Number terms are shown masked (`••1234`) once saved.
-- The migration enables RLS and revokes anon access like the other tables. It never holds values: migrations are committed.
-- **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both (terms from `pii_terms`, keep terms from accounts) and pass them in. `pii_identity_terms` and `pii_identity_term_list` leave settings, and `PII_IDENTITY_TERMS` leaves `render.yaml` and `.env.example`.
-- **Deterministic detection, so the list isn't the only defence.** Two new rules in `scrub.py`, positional like the P2P-rail rule:
-  - **Labelled names:** "Name", "Employee (Name)", "Account Holder", "Borrower", "Co-Borrower", "Cardholder", "Pay to the order of", followed by 1–4 name-shaped words on the same line → `[NAME]`.
-  - **The name above an address:** a line of 2–4 words with no digits directly above a street-address line → `[NAME]`.
-- **Learning what it finds.** A value caught by a labelled rule (labelled names, and labelled account numbers of 8 digits or fewer) is certain, so it's worth catching everywhere. `ScrubReport` gains `detected` (kept out of `summary()` and never logged); ingest saves those values to `pii_terms` with `source='detected'`, and from then on unlabelled mentions are caught too ("TRANSFER FROM JOHN DOE", a short account number in a memo). `scrub.py` still never touches the database.
-  - A detected value that equals or contains an account name (a keep term) isn't saved.
-  - The table gains `source` (`user` or `detected`); detected terms are listed as such and can be deleted.
-  - Before learning is turned on, run the new rules locally over the real documents (11 paystubs, 8 mortgage statements, 22 CSV/XLSX) and check they find the holder's name and nothing else.
-- **Editing:** a "Private terms" list on the Accounts page; `GET`, `POST` and `DELETE /pii-terms`.
-- **Fails loudly:** an empty table is a warning on the Ingest step ("No private terms set: names will reach the model"). Until step 4, the Period detail page shows it.
-- **Values:** typed once per environment in the new list, or copied from the current env var on staging and local with a one-off script. The prod→staging refresh carries them after that.
+Two lines of defence before any text reaches a model:
+
+1. **Deterministic detection (first line).** `scrub.py` finds as much as it can on its own, with no configuration.
+2. **Private terms (second line).** A list of literal names and numbers for whatever detection misses, plus what detection learns.
+
+**Where detection stands.** It already catches card numbers (Luhn), SSNs, labelled account numbers, any number of 9+ digits, emails, phones, street and city/state/ZIP lines, P.O. boxes, URLs, and names after P2P rails (VENMO, ZELLE…). It misses the account holder's name and unlabelled 6–8 digit account, member or loan numbers. Today the second line is the `PII_IDENTITY_TERMS` env var, which fails silently (unset on prod, so names reach the model there), is set by hand per environment, can't be read back through the Render MCP, needs a redeploy to change and can't hold a comma.
+
+**First line: new rules**, positional like the P2P-rail rule:
+- **Labelled names:** "Name", "Employee (Name)", "Account Holder", "Borrower", "Co-Borrower", "Cardholder", "Pay to the order of", followed by 1–4 name-shaped words on the same line → `[NAME]`.
+- **The name above an address:** a line of 2–4 words with no digits directly above a street-address line → `[NAME]`.
+- **More as the coverage check finds them** (below), e.g. short-number labels like "CHK" or "Member".
+
+**How we judge the first line: a coverage check.** `scripts/check_scrub.py` runs the scrubber locally over real documents exactly as each LLM boundary would: the 14 files in staging storage (the other 28 of prod's 42 were never re-uploaded), plus a local folder of originals you point it at (e.g. from OneDrive), so every kind of document is covered. It then lists what survived that could be personal: name-shaped word runs and digit runs of 6+. It prints to the terminal only; nothing is written or sent. Rules are added until that list holds only merchants, payroll labels, institutions and amounts, and no rule redacts an amount, date, merchant or account name. The script stays, for re-checking after any scrubber change.
+
+**Second line: private terms in a table**
+- **Table** `pii_terms (term text primary key, kind text, source text, created_at)`:
+  - `kind`: `name` (names and street addresses → `[NAME]`) or `number` (account, member and loan numbers → `[ACCT ••1234]`; the last 4 stay because the router matches on them. Digits match with optional spaces or dashes, never inside a longer number, before the generic long-number rule).
+  - `source`: `user` or `detected`.
+  - RLS on and anon access revoked like the other tables. The migration never holds values: migrations are committed.
+- **No card numbers.** A Luhn-valid 13–19 digit value is refused with the reason: Luhn already catches every real card number, and storing one would put cardholder data in the database (PCI). Number terms are shown masked (`••1234`).
+- **Learning.** A value caught by a labelled rule (labelled names, labelled account numbers of 8 digits or fewer) is certain, so it's worth catching everywhere. `ScrubReport` gains `detected` (kept out of `summary()`, never logged); ingest saves those values with `source='detected'`, and from then on unlabelled mentions are caught too ("TRANSFER FROM JOHN DOE", a short number in a memo). A value that equals or contains an account name isn't saved.
+- **`scrub.py` stays free of DB and network.** `_scrub` takes `redact_terms=` beside `keep_terms=`; callers load both and pass them in. `pii_identity_terms`, `pii_identity_term_list` and `PII_IDENTITY_TERMS` (settings, `render.yaml`, `.env.example`) go.
+- **Editing:** a "Private terms" list on the Accounts page, showing which terms you added and which were detected, with delete; `GET`, `POST` and `DELETE /pii-terms`.
+- **No empty-list warning.** With detection first, an empty list isn't a hole.
+- **Values:** the current env var is copied into the table on staging and local with a one-off script; prod starts with what detection learns plus anything you add. The prod→staging refresh carries them after that.
 
 ### Period status: `open` and `closed` only
 - `pending_review` and `pending_close` are removed. A migration maps them to `open` and tightens the check constraint. On prod it moves no rows.
@@ -147,7 +151,9 @@ Review edits (account, approve, reject, manual entries), reopen, unpost, targete
 
 Each step is one PR (0 is two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
 
-0. **Private terms table and detection.** Two PRs. First: migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, the Accounts page list and the warning. Second: the labelled-name and name-above-address rules, `ScrubReport.detected` and saving detected terms, after the local run over real documents. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; an empty table logs and shows the warning; each detection rule has cases it must catch and look-alikes it must leave (merchant names, account names, payroll labels); a detected value never appears in a log line. Then enter the terms on staging and prod and check `identity=N` in the logs of one parse. Ships first: it closes a live privacy gap on prod.
+0. **Scrubbing.** Two PRs, detection first:
+   - a. **Detection.** `scripts/check_scrub.py`; the labelled-name and name-above-address rules, and any rule the coverage check calls for. Tests: each rule has cases it must catch and look-alikes it must leave (merchants, account names, payroll labels, amounts). Ships when the coverage check is clean. It closes most of the prod gap without any configuration.
+   - b. **Private terms.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, learning from `ScrubReport.detected`, the Accounts page list, removing the env var. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; a detected value is saved once, never when it's an account name, and never appears in a log line. Then parse one document on staging and prod and check `identity=N` in the logs.
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
@@ -172,8 +178,8 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 
 ## Left to do
 
-- [ ] 0a. Private terms table, entered on staging and prod
-- [ ] 0b. Detection rules and learning, checked on real documents
+- [ ] 0a. Detection rules, coverage check clean on real documents
+- [ ] 0b. Private terms table and learning, on staging and prod
 - [ ] 1. Dead code
 - [ ] 2. Two statuses
 - [ ] 3. Services flush, callers commit

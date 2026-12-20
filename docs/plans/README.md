@@ -80,11 +80,11 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 
 Not scheduled.
 
-- Decide whether APNs stays. `PII_IDENTITY_TERMS` moves to a table in the [close workflow](close-workflow.md) plan (step 0).
+- Decide whether APNs stays. `PII_IDENTITY_TERMS` is replaced by detection plus a private-terms table in the [close workflow](close-workflow.md) plan (step 0).
 
 **Close workflow** ([plan](close-workflow.md))
-- [ ] 0a. Private terms table, entered on staging and prod
-- [ ] 0b. Detection rules and learning, checked on real documents
+- [ ] 0a. Detection rules, coverage check clean on real documents
+- [ ] 0b. Private terms table and learning, on staging and prod
 - [ ] 1. Dead code
 - [ ] 2. Two statuses
 - [ ] 3. Services flush, callers commit
