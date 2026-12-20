@@ -13,7 +13,9 @@ data override `session_factory` locally, built on the `db_engine` fixture.
 
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
+from typing import Any
 
 # Tests never call a real model or send traces, whatever backend/.env holds.
 # Environment variables win over the .env file.
@@ -30,6 +32,8 @@ import asyncio  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402 — must follow the env defaults above
 from httpx import ASGITransport, AsyncClient  # noqa: E402
+from pydantic_ai import models as pydantic_ai_models  # noqa: E402
+from pydantic_ai.models.test import TestModel  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
     AsyncEngine,
@@ -45,9 +49,19 @@ from app.dependencies.auth import get_current_user_id  # noqa: E402
 from app.dependencies.db import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
-from app.services import storage  # noqa: E402
+from app.services import (  # noqa: E402
+    classify,
+    orchestrate,
+    parse,
+    reconciliation,
+    statement_mapper,
+    storage,
+)
 
 SessionFactory = async_sessionmaker[AsyncSession]
+
+# A test that forgets to replace the model fails instead of calling a real one.
+pydantic_ai_models.ALLOW_MODEL_REQUESTS = False
 
 
 class FakeStore:
@@ -76,6 +90,18 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     fake = FakeStore()
     monkeypatch.setattr(storage, "get_store", lambda: fake)
     return fake
+
+
+# The services that run an agent. Each calls `get_model(AGENT_MODEL)` before `agent.run`.
+AGENT_SERVICES = (classify, orchestrate, parse, reconciliation, statement_mapper)
+
+
+@pytest.fixture(autouse=True)
+def offline_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests have no gateway key, so services get a `TestModel` and never reach a provider.
+    Script a reply with `stub_agent` or `agent.override(model=FunctionModel(...))`."""
+    for service in AGENT_SERVICES:
+        monkeypatch.setattr(service, "get_model", lambda _name: TestModel())
 
 
 TEST_USER_ID = uuid.uuid4()
@@ -165,3 +191,18 @@ async def anon_client(session_factory: SessionFactory) -> AsyncIterator[AsyncCli
     ) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+def stub_agent(
+    monkeypatch: pytest.MonkeyPatch, agent: Any, fake: Callable[[Any], Awaitable[Any]]
+) -> None:
+    """Replace `agent.run` for one test. `fake(prompt)` returns the run's output, or raises.
+
+    Services call `agent.run(prompt, model=..., deps=...)` and read `.output`; a mock such as
+    `AsyncMock(return_value=output)` keeps its call records, so tests can check the prompt.
+    """
+
+    async def run(prompt: Any, **_: Any) -> SimpleNamespace:
+        return SimpleNamespace(output=await fake(prompt))
+
+    monkeypatch.setattr(agent, "run", run)

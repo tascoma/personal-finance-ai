@@ -10,7 +10,7 @@ No DB, no network, no LLM. Callers pass `keep_terms` (the user's
 chart-of-accounts names) because two signals have to survive the scrub or the
 pipeline breaks:
 
-  - The institution / product name. `app.agents.orchestrator` matches a
+  - The institution / product name. `app.agents.router` matches a
     statement to its source account on that name.
   - The last 4 digits of an account number, which the same prompt uses as its
     fallback match. Every replacement below therefore keeps the last 4 digits.
@@ -305,7 +305,7 @@ def redact_columns(
     Structural redaction, not pattern matching: the header names the column, so
     masking does not depend on the value's length or punctuation. A 7-digit
     account number and a 16-digit one are both reduced to their last 4 — which
-    `app.agents.orchestrator` still needs to match a statement to its account.
+    `app.agents.router` still needs to match a statement to its account.
 
     Only cells containing a digit are masked. A column headed ``Account`` may
     hold the account's *name* ("Bank OZK Checking"), and that is a routing signal

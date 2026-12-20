@@ -2,10 +2,9 @@ from datetime import date
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
+from pydantic_ai import Agent
 
-from app.agents._base import build_agent, run_agent
-
-SYSTEM_PROMPT = (
+INSTRUCTIONS = (
     "Extract the most recent mortgage payment that was actually made from a "
     "mortgage statement. The statement reports the payment received during the "
     "period it covers; that is the payment to extract — never the upcoming "
@@ -48,8 +47,4 @@ class ExtractedMortgage(BaseModel):
     home_insurance: Decimal = Field(description="When home insurance is payed out of the escrow account")
 
 
-agent = build_agent(ExtractedMortgage, SYSTEM_PROMPT)
-
-
-async def run_mortgage_extractor(text: str) -> ExtractedMortgage:
-    return await run_agent(agent, "mortgage extractor", text)
+mortgage_agent = Agent(name="mortgage_extractor", output_type=ExtractedMortgage, instructions=INSTRUCTIONS)

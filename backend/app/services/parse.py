@@ -19,10 +19,10 @@ from pathlib import Path
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.models import AGENT_MODEL
-from app.agents.mortgage import ExtractedMortgage, run_mortgage_extractor
-from app.agents.paystub import ExtractedPaystubs, PaystubLine, run_paystub_extractor
-from app.agents.statement import ExtractedStatement, ExtractedTxn, run_statement_extractor
+from app.agents.models import AGENT_MODEL, get_model
+from app.agents.mortgage import ExtractedMortgage, mortgage_agent
+from app.agents.paystub import ExtractedPaystubs, PaystubLine, paystub_agent
+from app.agents.statement import ExtractedStatement, ExtractedTxn, statement_agent
 from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
@@ -290,7 +290,11 @@ async def _extract_transactions(
             raise ParseError(f"Paystubs must be .pdf (got {extension})")
         logger.debug("Extracting paystub via LLM: %s", name)
         text = await _pdf_text_for_llm(db, data, name, "paystub")
-        extracted: ExtractedPaystubs = await run_paystub_extractor(text)
+        extracted: ExtractedPaystubs = (
+            await paystub_agent.run(text, model=get_model(AGENT_MODEL))
+        ).output
+        for paystub in extracted.paystubs:
+            paystub.lines = [line for line in paystub.lines if line.amount != 0]
         prepared = await _prepare_paystub_lines(db, extracted, document.source_account_code)
         return prepared, AGENT_MODEL
 
@@ -299,7 +303,9 @@ async def _extract_transactions(
             raise ParseError(f"Mortgage statements must be .pdf (got {extension})")
         logger.debug("Extracting mortgage statement via LLM: %s", name)
         text = await _pdf_text_for_llm(db, data, name, "mortgage statement")
-        extracted_mortgage: ExtractedMortgage = await run_mortgage_extractor(text)
+        extracted_mortgage: ExtractedMortgage = (
+            await mortgage_agent.run(text, model=get_model(AGENT_MODEL))
+        ).output
         prepared = _prepare_mortgage_lines(extracted_mortgage, document.period_id)
         return prepared, AGENT_MODEL
 
@@ -323,7 +329,9 @@ async def _extract_transactions(
     if extension == ".pdf":
         logger.debug("Extracting PDF statement via LLM: %s", name)
         text = await _pdf_text_for_llm(db, data, name, "statement")
-        extracted_stmt: ExtractedStatement = await run_statement_extractor(text)
+        extracted_stmt: ExtractedStatement = (
+            await statement_agent.run(text, model=get_model(AGENT_MODEL))
+        ).output
         prepared = await _prepare_statement_txns(
             db, extracted_stmt.transactions, document.source_account_code
         )

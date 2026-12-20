@@ -1,22 +1,17 @@
-"""Orchestrator agent — routes a batch of documents to the right sub-agent.
+"""Routes a batch of uploaded documents: which extractor each needs, and which account it's for.
 
 Given a digest (filename, file extension, and a small content peek) for each
-pending document in a period, plus the user's chart of accounts, returns a
-structured plan: the resolved `document_type` to use during extraction, the
-matched `source_account_code` if one can be identified from the content, and
-whether the classifier should run for that document afterward.
+pending document in a period, plus the chart of accounts, returns each
+document's resolved type and, where it can tell, its source account.
 
-The orchestrator only decides delegation; the service layer in
-`app.services.orchestrate` actually invokes the existing extractor / classifier
-agents based on the returned plan.
+The agent only decides; `app.services.orchestrate` builds the prompt, runs the
+extractors the plan names, and decides in code whether the classifier runs.
 """
-
 import uuid
 from typing import Literal
 
 from pydantic import BaseModel
-
-from app.agents._base import build_agent, run_agent
+from pydantic_ai import Agent
 
 ResolvedType = Literal[
     "paystub",
@@ -28,8 +23,8 @@ ResolvedType = Literal[
 ]
 
 
-SYSTEM_PROMPT = (
-    "You are the orchestrator for a personal-finance bookkeeping pipeline. "
+INSTRUCTIONS = (
+    "You route documents in a personal-finance bookkeeping pipeline. "
     "You are given the user's chart of accounts plus a batch of uploaded "
     "documents (filename, file extension, and a short text peek of the "
     "content). For every document, return:\n"
@@ -59,9 +54,8 @@ SYSTEM_PROMPT = (
     "  - When in doubt, return null. Do not guess.\n\n"
     "Other rules:\n"
     "  1. Never return `manual` as a `resolved_type` — pick the closest real document type from the content.\n"
-    "  2. Set `run_classifier=true` ONLY for `bank_statement` and `credit_card`. Set it to `false` for every other type.\n"
-    "  3. Return exactly one DocumentPlan per input document, preserving the input `document_id`.\n"
-    "  4. Keep `type_reason` and `source_account_reason` to one short sentence each."
+    "  2. Return exactly one DocumentPlan per input document, preserving the input `document_id`.\n"
+    "  3. Keep `type_reason` and `source_account_reason` to one short sentence each."
 )
 
 
@@ -85,45 +79,11 @@ class DocumentPlan(BaseModel):
     type_reason: str
     resolved_source_account_code: int | None = None
     source_account_reason: str | None = None
-    run_classifier: bool
 
 
-class OrchestrationPlan(BaseModel):
+class RoutingPlan(BaseModel):
     steps: list[DocumentPlan]
 
 
-def _format_accounts(accounts: list[AccountChoice]) -> str:
-    if not accounts:
-        return "(no accounts configured)"
-    lines = []
-    for a in accounts:
-        sub = f" · {a.sub_category}" if a.sub_category else ""
-        lines.append(f"  - {a.account_code}: {a.account_name} ({a.account_type}{sub})")
-    return "\n".join(lines)
 
-
-def _format_digests(
-    digests: list[DocumentDigest], accounts: list[AccountChoice]
-) -> str:
-    blocks = [
-        "Chart of accounts (use these account_code values for resolved_source_account_code):\n"
-        + _format_accounts(accounts)
-    ]
-    for d in digests:
-        blocks.append(
-            f"document_id: {d.document_id}\n"
-            f"file_name: {d.file_name}\n"
-            f"file_extension: {d.file_extension}\n"
-            f"content_peek:\n{d.content_peek}"
-        )
-    return "\n\n---\n\n".join(blocks)
-
-
-agent = build_agent(OrchestrationPlan, SYSTEM_PROMPT)
-
-
-async def run_orchestrator(
-    digests: list[DocumentDigest], accounts: list[AccountChoice]
-) -> OrchestrationPlan:
-    prompt = _format_digests(digests, accounts)
-    return await run_agent(agent, "orchestrator", prompt)
+router_agent = Agent(name="router", output_type=RoutingPlan, instructions=INSTRUCTIONS)

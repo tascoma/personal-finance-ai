@@ -6,7 +6,8 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.classifier import TxnInput, run_classifier
+from app.agents.classifier import TxnInput, classifier_agent
+from app.agents.models import AGENT_MODEL, AgentError, get_model
 from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
@@ -102,16 +103,16 @@ async def classify_period(
             f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms)}"
         )
         try:
-            output = await run_classifier(user_prompt)
-        except Exception:
-            logger.error(
+            result = await classifier_agent.run(user_prompt, model=get_model(AGENT_MODEL))
+        except Exception as exc:
+            logger.exception(
                 "Classifier agent call failed for period %s (batch %d/%d)",
                 period_id,
                 batch_num,
                 total_batches,
-                exc_info=True,
             )
-            raise
+            raise AgentError("classifier failed") from exc
+        output = result.output
         logger.info(
             "Batch %d/%d returned %d suggestions",
             batch_num,

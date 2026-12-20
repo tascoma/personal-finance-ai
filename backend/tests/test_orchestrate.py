@@ -1,6 +1,6 @@
 """Tests for the orchestrate-parse phase — service + HTTP route.
 
-The orchestrator LLM call is stubbed via monkeypatch on `run_orchestrator`;
+The router agent is stubbed with `stub_agent`;
 sub-agents (statement/paystub/mortgage) and the classifier are stubbed where
 needed so tests run without network or real Anthropic calls.
 """
@@ -18,8 +18,9 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.agents._base import AgentError
-from app.agents.orchestrator import DocumentPlan, OrchestrationPlan
+from app.agents.models import AgentError
+from app.agents.paystub import paystub_agent
+from app.agents.router import DocumentPlan, RoutingPlan, router_agent
 from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
@@ -27,6 +28,7 @@ from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
+from tests.conftest import stub_agent
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -146,16 +148,14 @@ async def mislabeled_csv_doc(session_factory, open_period, store):
 async def test_orchestrate_parses_all_pending_documents(
     session_factory, csv_bank_doc, xlsx_card_doc, open_period, monkeypatch
 ):
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=csv_bank_doc.document_id,
                 resolved_type="bank_statement",
                 type_reason="Bank checking activity.",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account on statement.",
-                run_classifier=True,
             ),
             DocumentPlan(
                 document_id=xlsx_card_doc.document_id,
@@ -163,7 +163,6 @@ async def test_orchestrate_parses_all_pending_documents(
                 type_reason="Credit card transactions.",
                 resolved_source_account_code=200101,
                 source_account_reason="Mastercard activity.",
-                run_classifier=True,
             ),
         ])),
     )
@@ -194,16 +193,14 @@ async def test_orchestrate_corrects_wrong_document_type(
     """When the user uploads a CSV under the wrong document_type, the
     orchestrator's resolved_type should override and the document_type column
     should be updated before parse runs."""
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=mislabeled_csv_doc.document_id,
                 resolved_type="bank_statement",  # correction
                 type_reason="Header shows Balance column typical of a checking account.",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account.",
-                run_classifier=True,
             ),
         ])),
     )
@@ -249,16 +246,14 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
         "app.services.orchestrate.extract_pdf_text",
         lambda data, name: "stub paystub text",
     )
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=doc.document_id,
                 resolved_type="paystub",
                 type_reason="Paystub format.",
                 resolved_source_account_code=100101,
                 source_account_reason="Net pay deposited to checking.",
-                run_classifier=False,
             ),
         ])),
     )
@@ -269,8 +264,7 @@ async def test_orchestrate_skips_classifier_when_no_bank_or_credit(
     monkeypatch.setattr(
         "app.services.parse.extract_pdf_text", lambda data, name: "stub paystub text"
     )
-    monkeypatch.setattr(
-        "app.services.parse.run_paystub_extractor",
+    stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(paystubs=[
             ExtractedPaystub(
                 pay_date=date(2026, 1, 15),
@@ -310,16 +304,14 @@ async def test_orchestrate_one_failure_does_not_block_others(
         await session.commit()
         await session.refresh(bad)
 
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=csv_bank_doc.document_id,
                 resolved_type="bank_statement",
                 type_reason="ok",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account.",
-                run_classifier=False,
             ),
             DocumentPlan(
                 document_id=bad.document_id,
@@ -328,7 +320,6 @@ async def test_orchestrate_one_failure_does_not_block_others(
                 type_reason="(forced bad route to trigger failure)",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account.",
-                run_classifier=False,
             ),
         ])),
     )
@@ -346,16 +337,14 @@ async def test_orchestrate_unresolved_source_account_is_needs_review(
     """When the orchestrator can't match a source account, the step should be
     reported as needs_review and the document should remain at parse_status=pending
     so the user can assign an account and click Parse on that row."""
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=csv_bank_doc.document_id,
                 resolved_type="bank_statement",
                 type_reason="ok",
                 resolved_source_account_code=None,
                 source_account_reason="No account name or last-4 found in content.",
-                run_classifier=True,
             ),
         ])),
     )
@@ -380,7 +369,7 @@ async def test_orchestrate_no_pending_documents_is_noop(
     session_factory, open_period, monkeypatch
 ):
     called = AsyncMock()
-    monkeypatch.setattr("app.services.orchestrate.run_orchestrator", called)
+    stub_agent(monkeypatch, router_agent, called)
 
     async with session_factory() as session:
         result = await orchestrate_service.orchestrate_parse(session, open_period.period_id)
@@ -498,16 +487,14 @@ async def test_unreadable_file_error_is_scrubbed_but_stays_diagnostic(store):
 async def test_route_returns_orchestration_result(
     client: AsyncClient, csv_bank_doc, open_period, monkeypatch
 ):
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
-        AsyncMock(return_value=OrchestrationPlan(steps=[
+    stub_agent(monkeypatch, router_agent,
+        AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
                 document_id=csv_bank_doc.document_id,
                 resolved_type="bank_statement",
                 type_reason="ok",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account.",
-                run_classifier=False,
             ),
         ])),
     )
@@ -524,8 +511,7 @@ async def test_route_returns_orchestration_result(
 async def test_route_returns_502_when_orchestrator_agent_fails(
     client: AsyncClient, csv_bank_doc, open_period, monkeypatch
 ):
-    monkeypatch.setattr(
-        "app.services.orchestrate.run_orchestrator",
+    stub_agent(monkeypatch, router_agent,
         AsyncMock(side_effect=AgentError("LLM exploded")),
     )
 

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.agents.schema_mapper import schema_mapper_agent
 from app.core.config import get_settings
 from app.services import statement_mapper
 from app.services.file_readers import ParseError
@@ -16,6 +17,7 @@ from app.services.statement_mapper import (
     csv_to_transactions,
     xlsx_to_transactions,
 )
+from tests.conftest import stub_agent
 
 
 def new_format_row(**overrides):
@@ -161,7 +163,7 @@ FOREIGN_ROWS = [
 
 def stub_schema_mapper(monkeypatch, **fields):
     """Patch the agent to return a fixed mapping, and capture the prompt it saw."""
-    from app.agents.statement import ResolvedColumns
+    from app.agents.schema_mapper import ResolvedColumns
 
     seen = {}
 
@@ -169,7 +171,7 @@ def stub_schema_mapper(monkeypatch, **fields):
         seen["prompt"] = prompt
         return ResolvedColumns(**fields)
 
-    monkeypatch.setattr(statement_mapper, "run_schema_mapper", fake)
+    stub_agent(monkeypatch, schema_mapper_agent, fake)
     return seen
 
 
@@ -177,7 +179,7 @@ async def test_known_format_never_calls_the_agent(monkeypatch):
     async def explode(prompt):  # pragma: no cover - must not run
         raise AssertionError("the deterministic tier should have resolved this")
 
-    monkeypatch.setattr(statement_mapper, "run_schema_mapper", explode)
+    stub_agent(monkeypatch, schema_mapper_agent, explode)
     txns, used_llm = await statement_mapper.csv_to_transactions_async([new_format_row()])
     assert used_llm is False
     assert txns[0].amount == Decimal("2541.90")

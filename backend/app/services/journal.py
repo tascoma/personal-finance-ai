@@ -22,9 +22,10 @@ Paystub transactions:
 
 import logging
 import uuid
+from collections import defaultdict
 from collections.abc import Sequence
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,7 +33,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
+from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
+from app.schemas.account import AccountRead
+from app.schemas.api_responses import (
+    JournalEntryWithLines,
+    JournalPageResponse,
+    ManualJournalEntryCreate,
+)
+from app.schemas.document import DocumentRead
+from app.schemas.journal import JournalEntryRead, JournalLineRead
+from app.schemas.period import PeriodRead
+from app.schemas.raw_transaction import RawTransactionRead
+from app.services import period as period_service
 
 logger = logging.getLogger(__name__)
 
@@ -519,3 +532,122 @@ def _build_single_paystub_entry(
         )
 
     return entry, lines
+
+
+def _build_entry_with_lines(entry: JournalEntry, lines_by_entry: dict) -> JournalEntryWithLines:
+    entry_lines = [JournalLineRead.model_validate(ln) for ln in lines_by_entry.get(entry.entry_id, [])]
+    base = JournalEntryRead.model_validate(entry).model_dump()
+    return JournalEntryWithLines(**base, lines=entry_lines)
+
+
+async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
+    period_id = period.period_id
+    accounts_result = await db.scalars(
+        select(Account).where(Account.is_active.is_(True)).order_by(Account.account_code)
+    )
+    accounts = list(accounts_result.all())
+
+    staged_result = await db.scalars(
+        select(RawTransaction)
+        .where(
+            RawTransaction.period_id == period_id,
+            RawTransaction.status == "staged",
+            RawTransaction.is_duplicate.is_(False),
+        )
+        .order_by(RawTransaction.txn_date, RawTransaction.created_at)
+    )
+    approved_result = await db.scalars(
+        select(RawTransaction)
+        .where(
+            RawTransaction.period_id == period_id,
+            RawTransaction.status == "approved",
+            RawTransaction.is_duplicate.is_(False),
+        )
+        .order_by(RawTransaction.txn_date, RawTransaction.created_at)
+    )
+    entries_result = await db.scalars(
+        select(JournalEntry)
+        .where(JournalEntry.period_id == period_id)
+        .order_by(JournalEntry.entry_date, JournalEntry.created_at)
+    )
+    lines_result = await db.scalars(
+        select(JournalLine).join(JournalEntry, JournalLine.entry_id == JournalEntry.entry_id)
+        .where(JournalEntry.period_id == period_id)
+    )
+
+    lines_by_entry: dict = defaultdict(list)
+    for line in lines_result.all():
+        lines_by_entry[line.entry_id].append(line)
+
+    staged = list(staged_result.all())
+    has_unclassified = any(
+        t.classifier_confidence == Decimal("0") and not t.is_duplicate for t in staged
+    )
+
+    all_docs_result = await db.scalars(
+        select(Document)
+        .where(Document.period_id == period_id)
+        .order_by(Document.created_at)
+    )
+    all_docs = list(all_docs_result.all())
+    docs_missing_source = [
+        d for d in all_docs
+        if d.source_account_code is None and d.parse_status == "complete"
+    ]
+
+    return JournalPageResponse(
+        period=PeriodRead.model_validate(period),
+        accounts=[AccountRead.model_validate(a) for a in accounts],
+        staged=[RawTransactionRead.model_validate(t) for t in staged],
+        approved=[RawTransactionRead.model_validate(t) for t in approved_result.all()],
+        entries=[_build_entry_with_lines(e, lines_by_entry) for e in entries_result.all()],
+        has_unclassified=has_unclassified,
+        documents=[DocumentRead.model_validate(d) for d in all_docs],
+        docs_missing_source=[DocumentRead.model_validate(d) for d in docs_missing_source],
+        next_status=period_service.next_status(period.status),
+        prev_status=period_service.prev_status(period.status),
+    )
+
+
+async def post_period_checked(db: AsyncSession, period: Period) -> int:
+    """Post the period's approved transactions; only allowed in the journal phase."""
+    if period.status != "pending_close":
+        raise JournalError("Posting is only allowed in the journal phase (pending_close)")
+    return await post_period(db, period.period_id)
+
+
+async def create_entry_from_request(
+    db: AsyncSession, period: Period, body: ManualJournalEntryCreate
+) -> JournalEntryWithLines:
+    """Validate a manual-entry request body, create the entry and return it with its lines."""
+    if period.status == "closed":
+        raise JournalError("Period is closed")
+
+    try:
+        entry_date = date.fromisoformat(body.entry_date)
+    except ValueError as exc:
+        raise JournalError("Invalid date") from exc
+
+    try:
+        lines: list[tuple[int, Decimal, Decimal, str | None]] = [
+            (ln.account_code, Decimal(ln.debit), Decimal(ln.credit), ln.memo)
+            for ln in body.lines
+        ]
+    except InvalidOperation as exc:
+        raise JournalError(f"Invalid amount: {exc}") from exc
+
+    entry = await create_manual_entry(
+        db, period.period_id, entry_date, body.description, body.source_type, lines
+    )
+
+    lines_result = await db.scalars(select(JournalLine).where(JournalLine.entry_id == entry.entry_id))
+    lines_by_entry: dict = {entry.entry_id: list(lines_result.all())}
+    logger.info("Created manual journal entry %s for period %s", entry.entry_id, period.period_id)
+    return _build_entry_with_lines(entry, lines_by_entry)
+
+
+async def delete_entry_checked(db: AsyncSession, period: Period, entry_id: uuid.UUID) -> None:
+    if period.status == "closed":
+        raise JournalError("Cannot delete entries from a closed period")
+    await delete_entry(db, entry_id, period.period_id)
+    logger.info("Deleted journal entry %s from period %s", entry_id, period.period_id)

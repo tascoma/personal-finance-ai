@@ -19,10 +19,12 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -30,6 +32,13 @@ from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.models.review_queue import ReviewQueue
 from app.models.stated_balance import StatedBalance
+from app.schemas.account import AccountRead
+from app.schemas.api_responses import ParseResult, PeriodDetailResponse, StatedBalanceItem
+from app.schemas.document import DocumentRead
+from app.schemas.period import PeriodRead
+from app.services import document as document_service
+from app.services import parse as parse_service
+from app.services import stated_balance as stated_balance_service
 from app.services.document import remove_files
 
 logger = logging.getLogger(__name__)
@@ -194,3 +203,100 @@ async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
     await db.commit()
     await remove_files(storage_keys)
     logger.info("Deleted period %s", period_id)
+
+
+async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailResponse:
+    period_id = period.period_id
+    documents = await document_service.list_documents(db, period_id)
+
+    accounts_result = await db.scalars(
+        select(Account).where(Account.is_active.is_(True)).order_by(Account.account_code)
+    )
+    accounts = list(accounts_result.all())
+
+    balance_accounts = await stated_balance_service.list_balance_accounts(db)
+    balances = await stated_balance_service.list_balances(db, period_id)
+    stated_balances = {row.account_code: str(row.stated_balance) for row in balances}
+
+    txn_count = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(RawTransaction.period_id == period_id)
+    ) or 0
+    staged_count = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(
+            RawTransaction.period_id == period_id, RawTransaction.status == "staged"
+        )
+    ) or 0
+    approved_count = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(
+            RawTransaction.period_id == period_id, RawTransaction.status == "approved"
+        )
+    ) or 0
+    posted_count = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(
+            RawTransaction.period_id == period_id, RawTransaction.status == "posted"
+        )
+    ) or 0
+    unclassified_count = await db.scalar(
+        select(func.count()).select_from(RawTransaction).where(
+            RawTransaction.period_id == period_id,
+            RawTransaction.status == "staged",
+            RawTransaction.classifier_confidence == Decimal("0"),
+            RawTransaction.is_duplicate.is_(False),
+        )
+    ) or 0
+    posted_doc_ids_result = await db.scalars(
+        select(RawTransaction.document_id).where(
+            RawTransaction.period_id == period_id,
+            RawTransaction.status == "posted",
+        ).distinct()
+    )
+    posted_doc_ids = [str(did) for did in posted_doc_ids_result.all() if did is not None]
+
+    return PeriodDetailResponse(
+        period=PeriodRead.model_validate(period),
+        transaction_count=int(txn_count),
+        staged_count=int(staged_count),
+        approved_count=int(approved_count),
+        posted_count=int(posted_count),
+        unclassified_count=int(unclassified_count),
+        documents=[DocumentRead.model_validate(d) for d in documents],
+        accounts=[AccountRead.model_validate(a) for a in accounts],
+        balance_accounts=[AccountRead.model_validate(a) for a in balance_accounts],
+        stated_balances=stated_balances,
+        has_pending_documents=any(d.parse_status == "pending" for d in documents),
+        posted_doc_ids=posted_doc_ids,
+        next_status=next_status(period.status),
+        prev_status=prev_status(period.status),
+    )
+
+
+async def parse_all_documents(db: AsyncSession, period_id: uuid.UUID) -> ParseResult:
+    results = await parse_service.parse_period(db, period_id)
+    errors = [str(err) for err in results.values() if isinstance(err, str)]
+    parsed = sum(1 for v in results.values() if not isinstance(v, str))
+    logger.info("Parsed %d documents for period %s, %d errors", parsed, period_id, len(errors))
+    return ParseResult(parsed=parsed, errors=errors)
+
+
+async def upsert_balances(
+    db: AsyncSession, period_id: uuid.UUID, items: list[StatedBalanceItem]
+) -> None:
+    """Upsert stated balances, skipping non-balance accounts.
+
+    Raises PeriodError for an unparsable amount; stated_balance_service.BalanceError
+    propagates from the batch upsert.
+    """
+    valid_codes = {
+        acct.account_code
+        for acct in await stated_balance_service.list_balance_accounts(db)
+    }
+    batch: dict[int, Decimal] = {}
+    for item in items:
+        if item.account_code not in valid_codes:
+            continue
+        try:
+            batch[item.account_code] = Decimal(item.stated_balance)
+        except InvalidOperation as exc:
+            raise PeriodError(f"Invalid balance for account {item.account_code}") from exc
+    count = await stated_balance_service.upsert_balances_batch(db, period_id, batch)
+    logger.info("Upserted %d balance(s) for period %s", count, period_id)

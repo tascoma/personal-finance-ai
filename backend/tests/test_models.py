@@ -6,11 +6,11 @@ from pydantic import SecretStr
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.test import TestModel
 
-from app.agents import _base, classifier, models
-from app.agents._base import AgentError
+from app.agents import models
 from app.agents.models import AGENT_MODEL, ModelConfigError, get_model
 from app.core.config import Settings
 from app.main import app
+from app.services import statement_mapper
 
 # The gateway reads its region from the key, so a fake one needs the real shape.
 GATEWAY_KEY = SecretStr("pylf_v1_us_test")
@@ -81,20 +81,24 @@ def test_server_starts_and_logs_why_if_loading_fails(
     assert "broken library" in caplog.text
 
 
-async def test_agents_run_on_the_agent_model(monkeypatch: pytest.MonkeyPatch):
+async def test_services_run_agents_on_the_agent_model(monkeypatch: pytest.MonkeyPatch):
     asked_for = []
+    columns = {"date_column": "Fecha", "description_columns": ["Concepto"], "amount_column": "Importe"}
 
     def fake_get_model(name: str) -> TestModel:
         asked_for.append(name)
-        return TestModel()
+        return TestModel(custom_output_args=columns)
 
-    monkeypatch.setattr(_base, "get_model", fake_get_model)
-    output = await classifier.run_classifier("Coffee shop, $4.50")
-    assert isinstance(output, classifier.ClassifierOutput)
+    monkeypatch.setattr(statement_mapper, "get_model", fake_get_model)
+    rows = [{"Fecha": "2026-03-01", "Concepto": "CAFE", "Importe": "-4.50"}]
+    txns, used_llm = await statement_mapper.csv_to_transactions_async(rows)
+    assert used_llm and txns[0].description == "CAFE"
     assert asked_for == [AGENT_MODEL]
 
 
-async def test_a_missing_key_fails_the_run_as_an_agent_error(use_key):
+async def test_a_missing_key_fails_the_run_and_is_named(use_key, monkeypatch):
+    monkeypatch.setattr(statement_mapper, "get_model", get_model)  # the real one
     use_key(None)
-    with pytest.raises(AgentError, match="PYDANTIC_AI_GATEWAY_API_KEY"):
-        await classifier.run_classifier("Coffee shop, $4.50")
+    rows = [{"Fecha": "2026-03-01", "Concepto": "CAFE", "Importe": "-4.50"}]
+    with pytest.raises(ModelConfigError, match="PYDANTIC_AI_GATEWAY_API_KEY"):
+        await statement_mapper.csv_to_transactions_async(rows)

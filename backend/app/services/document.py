@@ -20,6 +20,7 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.review_queue import ReviewQueue
+from app.services import classify as classify_service
 from app.services import storage
 from app.services.file_readers import ParseError
 
@@ -202,3 +203,43 @@ async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> None:
     await db.commit()
     await remove_files([document.storage_key])
     logger.info("Deleted document %s", document_id)
+
+
+async def get_in_period(db: AsyncSession, period_id: uuid.UUID, document_id: uuid.UUID) -> Document | None:
+    """The document, or None when it does not exist or belongs to another period."""
+    doc = await db.get(Document, document_id)
+    if doc is None or doc.period_id != period_id:
+        return None
+    return doc
+
+
+async def parse_and_classify(db: AsyncSession, period_id: uuid.UUID, document_id: uuid.UUID) -> Document | None:
+    """Parse a document, then auto-classify the period if it holds statement transactions.
+
+    None if the document is not in the period. ParseError (refused input) and other parse failures propagate.
+    """
+    # Local import: parse imports read_file from this module.
+    from app.services import parse as parse_service
+
+    doc = await get_in_period(db, period_id, document_id)
+    if doc is None:
+        return None
+    await parse_service.parse_document(db, document_id=document_id)
+    await db.refresh(doc)
+
+    if doc.document_type in ("bank_statement", "credit_card"):
+        try:
+            updated = await classify_service.classify_period(db, period_id)
+            logger.info("Auto-classified %d transactions after parsing document %s", updated, document_id)
+        except Exception:
+            logger.exception("Auto-classification failed after parsing document %s — continuing", document_id)
+    return doc
+
+
+async def set_source_account(
+    db: AsyncSession, period_id: uuid.UUID, document_id: uuid.UUID, source_account_code: int | None
+) -> Document | None:
+    """Update the source account. None if the document is not in the period."""
+    if await get_in_period(db, period_id, document_id) is None:
+        return None
+    return await update_source_account(db, document_id, source_account_code)

@@ -3,10 +3,9 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel
+from pydantic_ai import Agent
 
-from app.agents._base import build_agent, run_agent
-
-SYSTEM_PROMPT = (
+INSTRUCTIONS = (
     "Extract ALL pay periods found in the document — some paystubs include "
     "more than one period (e.g. current period on page 1, prior period on page 2). "
     "For each period, preserve the exact payroll labels "
@@ -33,11 +32,4 @@ class ExtractedPaystubs(BaseModel):
     paystubs: list[ExtractedPaystub]
 
 
-agent = build_agent(ExtractedPaystubs, SYSTEM_PROMPT)
-
-
-async def run_paystub_extractor(text: str) -> ExtractedPaystubs:
-    output = await run_agent(agent, "paystub extractor", text)
-    for paystub in output.paystubs:
-        paystub.lines = [line for line in paystub.lines if line.amount != 0]
-    return output
+paystub_agent = Agent(name="paystub_extractor", output_type=ExtractedPaystubs, instructions=INSTRUCTIONS)

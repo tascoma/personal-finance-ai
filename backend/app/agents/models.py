@@ -26,6 +26,10 @@ class ModelConfigError(Exception):
     """The gateway key is missing, or a model name doesn't go through the gateway."""
 
 
+class AgentError(Exception):
+    """A service's agent run failed. Services wrap the cause, so routes catch one narrow type."""
+
+
 def _provider(name: str) -> Provider[Any]:
     if not name.startswith(GATEWAY_PREFIX):
         raise ModelConfigError(f"Use 'gateway/{name}:<model>' instead of '{name}:<model>'")

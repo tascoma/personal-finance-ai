@@ -47,18 +47,31 @@ Layering is strict and one-directional: **routes → services → models / agent
   `RawTransaction`, `JournalEntry`/`JournalLine`, `StatedBalance`,
   `Reconciliation`, `ReviewQueue`, `DeviceToken`.
 - `schemas/` — Pydantic v2 request/response models. Never merged with `models/`.
-- `dependencies/` — `Depends()` factories for the DB session, signed-in user id,
-  and agents. No module-level singletons.
-- `core/` — `config.py` (env-driven `Settings`), `logging.py`
-  (`configure_logging()`).
+- `dependencies/` — `Depends()` factories: `db.py` (`DbSession`), `auth.py`
+  (`CurrentUserId`), `period.py` (`ExistingPeriod`, a 404 for an unknown period).
+- `core/` — laid out like `~/Projects/webapp`: `config.py` (env-driven
+  `Settings`), `logging.py` (`setup_logging()`, called when `main.py` loads),
+  `tracing.py` (Logfire), `client.py` (which app sent the request),
+  `request_id.py`, `security.py` (response headers), plus `money.py`.
+- Conventions, with examples: `docs/backend.md` (and `docs/agents.md` for agents).
+- Routes are thin: one service call, service exceptions mapped to HTTP errors.
+  Services return ORM rows or domain objects, and routes turn them into
+  response schemas with `model_validate`; pages built from many queries are
+  the exception, built by the service. Return annotations, not
+  `response_model=`, declare the response.
 
 ### Request pipeline
 
-`RequestIdMiddleware` → `SecurityHeadersMiddleware` → routed handler. Every
-route is under `/api`; the browser calls its own origin (Vite's proxy locally,
-a Render rewrite when deployed), so there's no CORS. Every request gets an `x-request-id`
-(client-supplied or minted), stored in a `ContextVar` and included in every log
-line for that request, then echoed back in the response header.
+`SecurityHeadersMiddleware` → `RequestIdMiddleware` → `ClientMiddleware` →
+routed handler (pure ASGI middlewares, so streaming responses pass through
+untouched). Every route is under `/api`; the browser calls its own origin
+(Vite's proxy locally, a Render rewrite when deployed), so there's no CORS.
+Every request gets an `x-request-id` (client-supplied if it's a short
+alphanumeric id, otherwise minted), stored in a `ContextVar` and included in
+every log line for that request, then echoed back in the response header. Log
+lines also carry the client (`X-Client-Platform` / `X-Client-Version`, as in
+webapp), or `-` when a client doesn't send them. FastAPI's own request tracing
+skips `/api/health`.
 
 ### Auth
 
@@ -118,21 +131,24 @@ review queue); see `services/period.delete_period` and its regression test in
 
 ## Agent pipeline (`app/agents/`)
 
-Each agent module defines only a system prompt and a Pydantic output type,
-then calls `build_agent()` / `run_agent()` from `_base.py`. Agents are built
-without a model; `run_agent` passes `get_model(AGENT_MODEL)` from `models.py`,
-so every agent uses the same model (`gateway/anthropic:claude-haiku-5-5`)
+Each agent module declares only a plain `Agent(name=..., output_type=...,
+instructions=...)` named `<name>_agent` (conventions in `docs/agents.md`).
+Services build the prompt and call `agent.run(prompt,
+model=get_model(AGENT_MODEL))` themselves; routes only call services. Toolsets
+live in `app/tools/` and skills in `app/skills/`. Agents are built without a
+model, so every agent uses the same model (`gateway/anthropic:claude-haiku-5-5`)
 through Pydantic AI Gateway, and importing an agent never needs a key. The
 model is built once at startup (`load_default_models()`). Agent runs are
 traced to Logfire when `LOGFIRE_TOKEN` is set, without prompt or reply
 content (`app/core/tracing.py`).
-`run_agent` wraps any failure as `AgentError` so route handlers catch that one
+Services whose routes report agent failures (classify, orchestrate,
+reconciliation) wrap them as `AgentError`, so route handlers catch that one
 narrow type instead of bare `Exception` — internal exception text never
 reaches clients (mapped to a generic 502).
 
 Flow, orchestrated by `services/orchestrate.py`:
 
-1. **`orchestrator`** — given a batch of pending documents (filename,
+1. **`router`** — given a batch of pending documents (filename,
    extension, short content peek) and the chart of accounts, resolves each
    document's type (`paystub` / `bank_statement` / `credit_card` /
    `investment` / `mortgage_statement` / `opening_balances`) and, where
@@ -144,7 +160,10 @@ Flow, orchestrated by `services/orchestrate.py`:
 3. **`classifier`** — assigns a suggested expense/income account + confidence
    to each extracted raw transaction.
 4. **`reconciliation`** agent — assists reconciling computed vs. stated
-   balances during period close.
+   balances during period close. The only agent with tools: `app/tools/ledger.py`
+   reads each gap account's journal lines and unposted statement rows (scrubbed,
+   read-only, scoped to the period by deps), and the `reconcile-gap` skill in
+   `app/skills/` lists the causes to check.
 
 Untrusted text (statement/paystub content, transaction descriptions) flows
 into these prompts, but outputs stay structured Pydantic, and any value that

@@ -10,8 +10,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from app.agents import _base, classifier
-from app.agents._base import AgentError
+from app.agents.classifier import classifier_agent
 from app.core import config
 from app.core.config import Settings
 from app.core.tracing import setup_tracing
@@ -36,17 +35,12 @@ def traces(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     configure(send_to_logfire=False, console=False)
 
 
-def use_model(monkeypatch: pytest.MonkeyPatch, model) -> None:
-    monkeypatch.setattr(_base, "get_model", lambda _name: model)
-
-
 def spans_text(traces: InMemorySpanExporter) -> str:
     return "".join(s.to_json() for s in traces.get_finished_spans())
 
 
-async def test_traces_show_the_run_but_not_the_content(traces, monkeypatch):
-    use_model(monkeypatch, TestModel())
-    await classifier.run_classifier(f"Account ending {SECRET}, coffee $4.50")
+async def test_traces_show_the_run_but_not_the_content(traces):
+    await classifier_agent.run(f"Account ending {SECRET}, coffee $4.50", model=TestModel())
     names = [s.name for s in traces.get_finished_spans()]
     assert any(n.startswith("invoke_agent") for n in names)
     assert any(n.startswith("chat ") for n in names)  # the model request
@@ -64,10 +58,9 @@ def bad_output(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 
 
 @pytest.mark.parametrize("reply", [fail, bad_output])
-async def test_failed_runs_leave_out_the_content_too(traces, monkeypatch, reply):
-    use_model(monkeypatch, FunctionModel(reply))
-    with pytest.raises(AgentError):
-        await classifier.run_classifier(f"Account ending {SECRET}")
+async def test_failed_runs_leave_out_the_content_too(traces, reply):
+    with pytest.raises(Exception):  # noqa: B017 — either failure will do
+        await classifier_agent.run(f"Account ending {SECRET}", model=FunctionModel(reply))
     spans = traces.get_finished_spans()
     assert any(event.name == "exception" for s in spans for event in s.events)
     assert SECRET not in spans_text(traces)

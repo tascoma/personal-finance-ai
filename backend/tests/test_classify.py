@@ -9,7 +9,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion
+from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion, classifier_agent
 from app.core.config import get_settings
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
@@ -19,6 +19,7 @@ from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import period as period_service
+from tests.conftest import stub_agent
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
 
@@ -127,7 +128,7 @@ async def test_classify_updates_suggestion(session_factory, statement_doc, open_
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
         TxnSuggestion(id=short_id, account_code=520101, confidence=0.95, reasoning="Grocery store"),
     ]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
@@ -146,7 +147,7 @@ async def test_classify_flags_low_confidence(session_factory, statement_doc, ope
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
         TxnSuggestion(id=short_id, account_code=520101, confidence=0.5, reasoning="Unclear"),
     ]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         await classify_service.classify_period(session, open_period.period_id)
@@ -160,7 +161,7 @@ async def test_classify_skips_paystub_txns(session_factory, paystub_doc, open_pe
     await _add_staged_txn(session_factory, paystub_doc, "REGULAR EARNING", Decimal("3000.00"),
                           confidence=Decimal("1.000"))
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
@@ -173,7 +174,7 @@ async def test_classify_skips_already_classified(session_factory, statement_doc,
     await _add_staged_txn(session_factory, statement_doc, "COFFEE", Decimal("-5.00"),
                           confidence=Decimal("0.90"))
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
@@ -186,7 +187,7 @@ async def test_classify_skips_duplicates(session_factory, statement_doc, open_pe
     await _add_staged_txn(session_factory, statement_doc, "DUP CHARGE", Decimal("-5.00"),
                           is_duplicate=True)
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
@@ -200,7 +201,7 @@ async def test_classify_ignores_unknown_account_code(session_factory, statement_
     mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
         TxnSuggestion(id=short_id, account_code=999999, confidence=0.8, reasoning="?"),
     ]))
-    monkeypatch.setattr("app.services.classify.run_classifier", mock_run)
+    stub_agent(monkeypatch, classifier_agent, mock_run)
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
@@ -221,8 +222,7 @@ async def client(session_factory, monkeypatch):
         async with session_factory() as session:
             yield session
 
-    monkeypatch.setattr(
-        "app.services.classify.run_classifier",
+    stub_agent(monkeypatch, classifier_agent,
         AsyncMock(return_value=ClassifierOutput(suggestions=[])),
     )
     def _mock_user() -> uuid.UUID:
@@ -396,7 +396,7 @@ async def test_classify_scrubs_the_prompt_but_stores_the_verbatim_description(
             ]
         )
 
-    monkeypatch.setattr(classify_service, "run_classifier", fake_classifier)
+    stub_agent(monkeypatch, classifier_agent, fake_classifier)
     async with session_factory() as session:
         await classify_service.classify_period(session, journal_period.period_id)
 

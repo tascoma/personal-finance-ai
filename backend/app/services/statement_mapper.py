@@ -14,7 +14,7 @@ rather than by three hard-coded indices. It covers every export seen so far:
     Amount is already a numeric Excel value (negative = charge).
 
 Tier 2, in the `*_async` entry points, hands an unrecognized header row to
-`app.agents.statement.run_schema_mapper` and applies whatever mapping it returns.
+`app.agents.schema_mapper` and applies whatever mapping it returns.
 The agent only ever names columns — every date and amount is still decoded by the
 functions here — so a bad mapping cannot silently alter a number, and the sample
 rows it sees are redacted first.
@@ -31,7 +31,9 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.agents.statement import ExtractedTxn, ResolvedColumns, run_schema_mapper
+from app.agents.models import AGENT_MODEL, get_model
+from app.agents.schema_mapper import ResolvedColumns, schema_mapper_agent
+from app.agents.statement import ExtractedTxn
 from app.core.config import get_settings
 from app.services.file_readers import ParseError
 from app.services.scrub import (
@@ -390,7 +392,8 @@ async def _to_transactions_async(
         return _apply_mapping(mapping, headers, data_rows), False
 
     logger.info("No deterministic column mapping for %s — asking the schema mapper", list(headers))
-    resolved = await run_schema_mapper(_build_schema_prompt(headers, data_rows))
+    prompt = _build_schema_prompt(headers, data_rows)
+    resolved = (await schema_mapper_agent.run(prompt, model=get_model(AGENT_MODEL))).output
     mapping = _mapping_from_agent(resolved, headers)
     logger.info("Schema mapper resolved %s (%s)", mapping, resolved.reason)
     return _apply_mapping(mapping, headers, data_rows), True
