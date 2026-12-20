@@ -11,23 +11,33 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.agents.reconciliation import AccountAnalysis, ReconciliationAnalysis
+from app.agents.reconciliation import (
+    AccountAnalysis,
+    ReconciliationAnalysis,
+    reconciliation_agent,
+)
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
 from app.models.account import Account
+from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
+from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
+from app.services import account_activity
 from app.services import journal as journal_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
 from app.services import statements as statements_service
 from app.services.reconciliation import ReconciliationError
+from tests.conftest import stub_agent
 
 _ZERO = Decimal("0")
 
@@ -404,8 +414,7 @@ async def client(session_factory, monkeypatch):
         async with session_factory() as s:
             yield s
 
-    monkeypatch.setattr(
-        "app.routes.reconciliation.run_reconciliation_agent",
+    stub_agent(monkeypatch, reconciliation_agent,
         AsyncMock(return_value=ReconciliationAnalysis(
             accounts=[
                 AccountAnalysis(
@@ -1012,3 +1021,108 @@ async def test_new_income_account_aggregates_in_statement_and_closing(session_fa
             select(JournalLine).where(JournalLine.account_code == 400107)
         )).all()
     assert sum(ln.credit_amount - ln.debit_amount for ln in acct_lines) == _ZERO
+
+
+# ── the analysis agent's ledger tools and skill ──────────────────────────────
+
+
+async def _seed_ledger(factory) -> Period:
+    """April: one grocery entry on checking, one card entry, and statement rows for both."""
+    period = await _make_period(factory, 2026, 4)
+    await _post_journal_lines(
+        factory, period, [(520101, Decimal("50"), _ZERO), (100101, _ZERO, Decimal("50"))],
+        description="Grocery run",
+    )
+    await _post_journal_lines(
+        factory, period, [(520101, Decimal("20"), _ZERO), (200101, _ZERO, Decimal("20"))],
+        description="Card purchase",
+    )
+    async with factory() as s:
+        checking = Document(period_id=period.period_id, document_type="bank_statement",
+                            file_name="bank.csv", source_account_code=100101, parse_status="complete")
+        card = Document(period_id=period.period_id, document_type="credit_card",
+                        file_name="card.csv", source_account_code=200101, parse_status="complete")
+        s.add_all([checking, card])
+        await s.flush()
+        s.add_all([
+            RawTransaction(document_id=checking.document_id, period_id=period.period_id,
+                           txn_date=period.period_end, description="Coffee shop",
+                           amount=Decimal("-4.50"), status="staged"),
+            RawTransaction(document_id=checking.document_id, period_id=period.period_id,
+                           txn_date=period.period_start, description="Grocery run",
+                           amount=Decimal("-50"), status="posted"),
+            RawTransaction(document_id=card.document_id, period_id=period.period_id,
+                           txn_date=period.period_start, description="Card refund",
+                           amount=Decimal("5"), status="staged"),
+        ])
+        await s.commit()
+    return period
+
+
+async def test_ledger_lines_are_the_accounts_lines_in_the_period(session_factory):
+    period = await _seed_ledger(session_factory)
+    async with session_factory() as s:
+        lines = await account_activity.account_ledger_lines(s, period.period_id, 100101)
+        other = await account_activity.account_ledger_lines(s, uuid.uuid4(), 100101)
+    assert [(ln.description, ln.debit, ln.credit) for ln in lines] == [
+        ("Grocery run", _ZERO, Decimal("50"))
+    ]
+    assert other == []
+
+
+async def test_unposted_transactions_skip_posted_rows_and_other_accounts(session_factory):
+    period = await _seed_ledger(session_factory)
+    async with session_factory() as s:
+        rows = await account_activity.account_unposted_transactions(s, period.period_id, 100101)
+    assert [(r.description, r.amount, r.status) for r in rows] == [
+        ("Coffee shop", Decimal("-4.50"), "staged")
+    ]
+
+
+async def test_ledger_text_is_scrubbed(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    await _post_journal_lines(
+        session_factory, period, [(520101, Decimal("1"), _ZERO), (100101, _ZERO, Decimal("1"))],
+        description="Transfer from acct 123456789012",
+    )
+    async with session_factory() as s:
+        lines = await account_activity.account_ledger_lines(s, period.period_id, 100101)
+    assert "123456789012" not in lines[0].description
+
+
+async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):
+    period = await _seed_ledger(session_factory)
+    seen: list[tuple[str, AgentInfo]] = []
+    analysis = {
+        "accounts": [{"account_code": 100101, "likely_causes": ["Unposted coffee"],
+                      "suggested_actions": ["Post it"], "severity": "low"}],
+        "overall_summary": "One unposted row.",
+    }
+    steps = iter([
+        [("load_capability", {"id": "reconcile-gap"})],
+        [("ledger_lines", {"account_code": 100101}),
+         ("unposted_transactions", {"account_code": 100101})],
+        [(None, analysis)],
+    ])
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append((str(messages), info))
+        return ModelResponse(parts=[
+            ToolCallPart(name or info.output_tools[0].name, args, tool_call_id=f"c{len(seen)}-{i}")
+            for i, (name, args) in enumerate(next(steps))
+        ])
+
+    await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("-54.50"))
+    async with session_factory() as s:
+        await recon_service.run_reconciliation(s, period.period_id)
+    with reconciliation_agent.override(model=FunctionModel(reply)):
+        async with session_factory() as s:
+            result = await recon_service.analyze_gaps(s, period)
+
+    assert result.overall_summary == "One unposted row."
+    first, _ = seen[0]
+    assert "100101" in first  # the gap is in the prompt
+    assert {"ledger_lines", "unposted_transactions"} <= {t.name for t in seen[0][1].function_tools}
+    assert "Unposted rows" in seen[1][0]  # the skill's body reached the model
+    assert "Grocery run" in seen[2][0] and "Coffee shop" in seen[2][0]  # so did the tool results
+    assert "Card refund" not in seen[2][0]

@@ -22,7 +22,7 @@ From `backend/`:
 uv run python -m app.main
 ```
 
-Uvicorn serves on `http://localhost:8000` with `reload=True` — code changes restart the server automatically. Logs stream to stdout and `backend/logs/`.
+Uvicorn serves on `http://localhost:8000`. With `RELOAD=true` in `backend/.env` (as in `.env.example`), code changes restart the server automatically. Logs stream to stdout and `backend/logs/`.
 
 ### 2. Start the frontend
 In a second terminal, from `frontend/`:

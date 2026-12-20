@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -69,12 +68,12 @@ def test_bad_tokens_get_401(token: str):
     assert response.status_code == 401
 
 
-# Every route but the health check, with each path parameter filled in.
+# Every route in the API schema (the health check is left out of it), with each path
+# parameter filled in. Read from the schema because FastAPI keeps included routers nested.
 PROTECTED = [
-    (method, re.sub(r"{(\w+)}", lambda m: "1" if m[1].endswith("code") else str(uuid.uuid4()), route.path))
-    for route in app.routes
-    if isinstance(route, APIRoute) and route.path != "/api/health"
-    for method in route.methods
+    (method.upper(), re.sub(r"{(\w+)}", lambda m: "1" if m[1].endswith("code") else str(uuid.uuid4()), path))
+    for path, operations in app.openapi()["paths"].items()
+    for method in operations
 ]
 
 

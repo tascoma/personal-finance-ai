@@ -17,9 +17,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.models import AGENT_MODEL
-from app.agents.mortgage import ExtractedMortgage
-from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine
-from app.agents.statement import ExtractedStatement, ExtractedTxn
+from app.agents.mortgage import ExtractedMortgage, mortgage_agent
+from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine, paystub_agent
+from app.agents.schema_mapper import schema_mapper_agent
+from app.agents.statement import ExtractedStatement, ExtractedTxn, statement_agent
 from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
@@ -33,6 +34,7 @@ from app.services.file_readers import (
     extract_pdf_text,
     extract_xlsx_rows,
 )
+from tests.conftest import stub_agent
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -313,8 +315,7 @@ async def test_new_bank_format_parses_split_debit_credit(
 async def test_unknown_layout_falls_back_to_the_schema_mapper(
     session_factory, open_period, store, monkeypatch
 ):
-    from app.agents.statement import ResolvedColumns
-    from app.services import statement_mapper
+    from app.agents.schema_mapper import ResolvedColumns
 
     async def fake_schema_mapper(prompt: str) -> ResolvedColumns:
         return ResolvedColumns(
@@ -324,7 +325,7 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
             credit_column="Abono",
         )
 
-    monkeypatch.setattr(statement_mapper, "run_schema_mapper", fake_schema_mapper)
+    stub_agent(monkeypatch, schema_mapper_agent, fake_schema_mapper)
 
     key = f"{open_period.period_id}/foreign.csv"
     store.files[key] = _text(
@@ -377,8 +378,7 @@ async def test_paystub_maps_known_labels_and_flags_unknown(
     session_factory, paystub_document, monkeypatch
 ):
     monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub paystub text")
-    monkeypatch.setattr(
-        "app.services.parse.run_paystub_extractor",
+    stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(
             paystubs=[
                 ExtractedPaystub(
@@ -420,8 +420,7 @@ async def test_paystub_with_two_periods_extracts_all_lines(
     session_factory, paystub_document, monkeypatch
 ):
     monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub two-period paystub text")
-    monkeypatch.setattr(
-        "app.services.parse.run_paystub_extractor",
+    stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(
             paystubs=[
                 ExtractedPaystub(
@@ -472,7 +471,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
             ExtractedTxn(txn_date=date(2026, 1, 5), description="COFFEE SHOP", amount=-5.00),
         ]
     ))
-    monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)
+    stub_agent(monkeypatch, statement_agent, extractor)
 
     async with session_factory() as session:
         count = await parse_service.parse_document(session, statement_pdf_document.document_id)
@@ -508,7 +507,7 @@ async def test_chart_of_accounts_names_survive_the_scrub(
         lambda data, name: "Checking 1234 N MAIN ST\nAccountNumber 1234567890\n",
     )
     extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
-    monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)
+    stub_agent(monkeypatch, statement_agent, extractor)
 
     async with session_factory() as session:
         await parse_service.parse_document(session, statement_pdf_document.document_id)
@@ -524,7 +523,7 @@ async def test_scrub_before_llm_false_sends_raw_text(
     monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
     monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT)
     extractor = AsyncMock(return_value=ExtractedStatement(transactions=[]))
-    monkeypatch.setattr("app.services.parse.run_statement_extractor", extractor)
+    stub_agent(monkeypatch, statement_agent, extractor)
 
     async with session_factory() as session:
         await parse_service.parse_document(session, statement_pdf_document.document_id)
@@ -537,7 +536,7 @@ async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, mon
         parse_service, "extract_pdf_text", lambda data, name: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"
     )
     extractor = AsyncMock(return_value=ExtractedPaystubs(paystubs=[]))
-    monkeypatch.setattr("app.services.parse.run_paystub_extractor", extractor)
+    stub_agent(monkeypatch, paystub_agent, extractor)
 
     async with session_factory() as session:
         await parse_service.parse_document(session, paystub_document.document_id)
@@ -738,8 +737,7 @@ async def test_mortgage_statement_monthly_payment(
     monkeypatch.setattr(
         parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
-    monkeypatch.setattr(
-        "app.services.parse.run_mortgage_extractor",
+    stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(
             payment_date=date(2026, 1, 1),
             principal=Decimal("450.00"),
@@ -778,8 +776,7 @@ async def test_mortgage_escrow_disbursement(
     monkeypatch.setattr(
         parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
-    monkeypatch.setattr(
-        "app.services.parse.run_mortgage_extractor",
+    stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(
             payment_date=date(2026, 1, 1),
             principal=Decimal("450.00"),
@@ -809,8 +806,7 @@ async def test_mortgage_statement_omits_zero_components(
     monkeypatch.setattr(
         parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
-    monkeypatch.setattr(
-        "app.services.parse.run_mortgage_extractor",
+    stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(
             payment_date=date(2026, 1, 1),
             principal=Decimal("500.00"),

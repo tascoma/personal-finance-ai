@@ -224,20 +224,20 @@ Post closing entries to zero out income and expense accounts and roll net income
 
 ## AI agents
 
-The app uses a small set of focused Pydantic-AI agents (each = one prompt + one output schema, all sharing the factory in [`app/agents/_base.py`](backend/app/agents/_base.py)). An **Orchestrator** agent sits on top of the extraction agents and decides per-document which sub-agent should run.
+The app uses a small set of focused Pydantic-AI agents (each = instructions + one output schema; services build the prompt and call `agent.run`; see [docs/agents.md](docs/agents.md)). A **Router** agent sits on top of the extraction agents and decides per-document which extractor should run.
 
 | Agent | Role | When it runs |
 |---|---|---|
-| **Orchestrator** | Reads a digest (filename + declared type + a short content peek) for every pending document and returns a routing plan — the resolved type for each document and whether classification should follow | Once per "Parse" click |
-| **Statement Extractor** | Extracts date, description, and signed amount per transaction from bank / credit-card / investment statement PDFs | Per document, when orchestrator routes there |
-| **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when orchestrator routes there |
-| **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when orchestrator routes there |
+| **Router** | Reads a digest (filename + declared type + a short content peek) for every pending document and returns a routing plan — the resolved type and source account for each document. Code decides whether classification follows | Once per "Parse" click |
+| **Statement Extractor** | Extracts date, description, and signed amount per transaction from bank / credit-card / investment statement PDFs | Per document, when the router routes there |
+| **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when the router routes there |
+| **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when the router routes there |
 | **Transaction Classifier** | Assigns chart-of-accounts codes with confidence scores; considers source account type for sign interpretation | Once per period after extraction, only if any document required classification |
-| **Reconciliation Analyzer** | Identifies likely causes of reconciliation gaps and suggests remediation steps | Reconciliation phase, separate from parse |
+| **Reconciliation Analyzer** | Reads each gap account's ledger and unposted statement rows through its tools, follows the `reconcile-gap` skill, and suggests remediation steps | Reconciliation phase, separate from parse |
 
 ### How they work together
 
-The Orchestrator follows a **plan-then-execute** pattern. One LLM call decides routing for the entire batch; deterministic Python then invokes the existing extractors and classifier based on that plan. This keeps the LLM in charge of *delegation* while extraction itself stays in well-tested code paths.
+The orchestrate service follows a **plan-then-execute** pattern. One LLM call decides routing for the entire batch; deterministic Python then invokes the existing extractors and classifier based on that plan. This keeps the LLM in charge of *delegation* while extraction itself stays in well-tested code paths.
 
 Agents (LLM-backed) are drawn with the double-rectangle `[[ ]]` shape; everything else is deterministic Python.
 
@@ -248,8 +248,8 @@ flowchart TD
     Click{{Click Parse}}
     Route["POST /periods/:id/orchestrate-parse"]
     Digest["Build per-document digest<br/>filename, declared type, content peek"]
-    Orch[["Orchestrator Agent<br/>1 LLM call for whole batch"]]
-    Plan["OrchestrationPlan<br/>resolved_type + run_classifier per doc"]
+    Orch[["Router Agent<br/>1 LLM call for whole batch"]]
+    Plan["RoutingPlan<br/>resolved_type + source account per doc"]
     Correct["Persist document_type corrections<br/>declared ≠ resolved"]
 
     Stmt[["Statement Extractor"]]
@@ -257,7 +257,7 @@ flowchart TD
     Mort[["Mortgage Extractor"]]
     Det["Deterministic CSV/XLSX mapper<br/>no LLM"]
 
-    NeedClass{Any step<br/>requested<br/>classification?}
+    NeedClass{Any bank or card<br/>statement<br/>parsed?}
     Class[["Transaction Classifier<br/>runs once for the period"]]
 
     Staged[(Raw transactions<br/>status=staged)]
@@ -282,11 +282,11 @@ flowchart TD
 
 Walk-through of one "Parse" click:
 
-1. **Digest build** — the orchestrate service reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the orchestrator.
-2. **Single orchestrator call** — one LLM call with the batch of digests returns an `OrchestrationPlan` covering every document. The orchestrator is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
-3. **Type correction is persisted** — if the orchestrator's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
+1. **Digest build** — the orchestrate service reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the router.
+2. **Single router call** — one LLM call with the batch of digests returns a `RoutingPlan` covering every document. The router is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
+3. **Type correction is persisted** — if the router's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
 4. **Per-document extraction** — the service calls the existing `parse_document` flow, which dispatches to the right extractor agent (or a deterministic CSV/XLSX mapper) based on the resolved type and file extension. A failure on one document does not abort the others.
-5. **Optional classification** — if any planned step set `run_classifier=true` (true only for bank/credit-card documents) and at least one document parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores.
+5. **Optional classification** — decided in code, not by the model: if any bank or credit-card statement parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores.
 6. **Result** — the endpoint returns an `OrchestrationResult` with per-document outcomes (declared type, resolved type, whether reclassified, success/error) plus aggregate counts for the UI to display.
 
 ## Project structure
@@ -299,15 +299,15 @@ personal-finance-ai/
 │   ├── alembic.ini              # Alembic config
 │   ├── app/
 │   │   ├── main.py              # FastAPI app instance, router includes, lifespan
-│   │   ├── core/
-│   │   │   ├── config.py        # Pydantic BaseSettings (env-driven)
-│   │   │   └── logging.py       # Logging configuration
+│   │   ├── core/                # config, logging, tracing, client + request-id + security-header middleware, money
 │   │   ├── databases/           # SQLAlchemy engine and session factory
-│   │   ├── dependencies/        # Shared Depends() factories (get_current_user, get_db_session)
+│   │   ├── dependencies/        # Depends() factories: DbSession, CurrentUserId, ExistingPeriod
 │   │   ├── routes/              # APIRouter modules (auth, dashboard, accounts, ledger, periods…)
 │   │   ├── models/              # SQLAlchemy ORM models (User, …)
 │   │   ├── schemas/             # Pydantic request/response schemas (auth, …)
-│   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation) + shared _base.py factory
+│   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation), models.py, deps.py
+│   │   ├── tools/               # Toolsets agents call (ledger lookups)
+│   │   ├── skills/              # SKILL.md instructions agents load on demand
 │   │   └── services/            # Business logic layer (auth, …)
 │   ├── scripts/                 # seed_accounts, check_storage and other one-offs
 │   ├── tests/                   # pytest suite (Postgres finance_test)

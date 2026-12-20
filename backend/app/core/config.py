@@ -6,13 +6,27 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """App settings, read from environment variables and backend/.env."""
+
+    # backend/.env, wherever the app is started from. It also holds values only scripts
+    # read (STAGE_DATABASE_URL and the like), so unknown keys are ignored.
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / ".env", extra="ignore"
+    )
+
+    app_name: str = "personal-finance-ai"
+    log_level: str = "INFO"
+
+    # Used by `python -m app.main`. Port 8000 matches the Vite proxy.
+    host: str = "127.0.0.1"
+    port: int = 8000
+    reload: bool = False  # set RELOAD=true in .env to restart on code changes
+
     # Local Postgres (Homebrew postgresql@18). Override with DATABASE_URL in .env.
     # A plain postgresql:// URL; app/databases/session.py adds the asyncpg driver.
     database_url: str = "postgresql://localhost:5432/finance"
-    host: str = "127.0.0.1"
-    port: int = 8000
-
-    log_level: str = "INFO"
+    db_pool_pre_ping: bool = True
+    db_echo: bool = False
 
     # Equity account used as the offset when posting opening-balance uploads.
     # Defaults to 300102 "Prior Period Net Worth" from the seed Chart of Accounts.
@@ -26,6 +40,7 @@ class Settings(BaseSettings):
 
     # Logfire write token. Traces of agent runs are sent only when this is set.
     logfire_token: SecretStr | None = None
+    logfire_environment: str = "development"
 
     # Supabase project, e.g. https://<ref>.supabase.co. Sign-in (its signing keys) and
     # document storage both use it. Local dev uses the staging project.
@@ -35,12 +50,6 @@ class Settings(BaseSettings):
     storage_region: str | None = None
     storage_access_key_id: SecretStr | None = None
     storage_secret_access_key: SecretStr | None = None
-    logfire_environment: str = "development"
-
-    # Database connection options
-    db_pool_pre_ping: bool = True
-    db_echo: bool = False
-
 
     # Maximum file upload size in megabytes
     max_upload_size_mb: int = 20
@@ -73,12 +82,6 @@ class Settings(BaseSettings):
     # TestFlight/App Store (registered with prod APNs). The simulator's APNs
     # env is the sandbox, so this should be True for local dev too.
     apns_use_sandbox: bool = True
-
-    # backend/.env, wherever the app is started from. It also holds values only scripts
-    # read (STAGE_DATABASE_URL and the like), so unknown keys are ignored.
-    model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[2] / ".env", extra="ignore"
-    )
 
 
 @lru_cache

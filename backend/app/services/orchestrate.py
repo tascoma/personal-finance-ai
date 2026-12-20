@@ -5,14 +5,14 @@ The flow:
      user's active chart of accounts.
   2. Build a short digest per document (filename, extension, small content
      peek) — never the full file.
-  3. Call `run_orchestrator` once with the digests and account list to get an
-     `OrchestrationPlan` covering the batch.
+  3. Run the router agent once with the digests and account list to get a
+     `RoutingPlan` covering the batch.
   4. For each step in the plan, persist any `document_type` correction and any
      matched `source_account_code`, then call `parse_service.parse_document`.
-     If the orchestrator could not match a source account, the document is left
+     If the router could not match a source account, the document is left
      as `pending` and the step is reported with `status="needs_review"` instead
      of being parsed.
-  5. If any successfully parsed step requested it, run
+  5. If any successfully parsed document is a bank or card statement, run
      `classify_service.classify_period` once for the period at the end.
 
 Per-step failures are caught so a single bad file doesn't abort the rest.
@@ -30,12 +30,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.orchestrator import (
-    AccountChoice,
-    DocumentDigest,
-    OrchestrationPlan,
-    run_orchestrator,
-)
+from app.agents.models import AGENT_MODEL, AgentError, get_model
+from app.agents.router import AccountChoice, DocumentDigest, RoutingPlan, router_agent
 from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
@@ -53,17 +49,20 @@ from app.services.scrub import redact_columns, scrub_description, scrub_text
 
 logger = logging.getLogger(__name__)
 
+# Only these types carry transactions for the classifier to categorize.
+CLASSIFIED_TYPES = frozenset({"bank_statement", "credit_card"})
+
 PDF_PEEK_CHARS = 2500
 TABULAR_PEEK_ROWS = 15
 
 
 async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> DocumentDigest:
-    """Read a small content peek from storage for the orchestrator's routing decision.
+    """Read a small content peek from storage for the router's routing decision.
 
     The peek is the highest-PII payload in the pipeline — the top of a statement
     is exactly where the account holder's name, mailing address, and full account
     number sit — so it is redacted before it leaves. `keep_terms` protects the
-    institution and product names the orchestrator matches on.
+    institution and product names the router matches on.
     """
     name = document.file_name
     extension = Path(name).suffix.lower()
@@ -117,7 +116,7 @@ async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> D
 
     if not read_failed and not peek.strip():
         logger.warning(
-            "Digest peek for document %s (%s) is empty — orchestrator will only see the filename",
+            "Digest peek for document %s (%s) is empty — router will only see the filename",
             document.document_id,
             document.file_name,
         )
@@ -172,6 +171,31 @@ async def _load_account_choices(db: AsyncSession) -> tuple[list[AccountChoice], 
     return choices, by_code
 
 
+def _format_accounts(accounts: list[AccountChoice]) -> str:
+    if not accounts:
+        return "(no accounts configured)"
+    lines = []
+    for a in accounts:
+        sub = f" · {a.sub_category}" if a.sub_category else ""
+        lines.append(f"  - {a.account_code}: {a.account_name} ({a.account_type}{sub})")
+    return "\n".join(lines)
+
+
+def _routing_prompt(digests: list[DocumentDigest], accounts: list[AccountChoice]) -> str:
+    blocks = [
+        "Chart of accounts (use these account_code values for resolved_source_account_code):\n"
+        + _format_accounts(accounts)
+    ]
+    for d in digests:
+        blocks.append(
+            f"document_id: {d.document_id}\n"
+            f"file_name: {d.file_name}\n"
+            f"file_extension: {d.file_extension}\n"
+            f"content_peek:\n{d.content_peek}"
+        )
+    return "\n\n---\n\n".join(blocks)
+
+
 async def orchestrate_parse_stream(
     db: AsyncSession,
     period_id: uuid.UUID,
@@ -216,28 +240,29 @@ async def orchestrate_parse_stream(
     digests = [await _build_digest(d, keep_terms) for d in pending]
 
     logger.info(
-        "Calling orchestrator for period %s with %d pending docs and %d active accounts",
+        "Calling router for period %s with %d pending docs and %d active accounts",
         period_id,
         len(pending),
         len(account_choices),
     )
     if not account_choices:
         logger.warning(
-            "No active accounts found — orchestrator cannot resolve any source_account_code for period %s",
+            "No active accounts found — router cannot resolve any source_account_code for period %s",
             period_id,
         )
 
     yield {"event": "planning"}
 
     try:
-        plan: OrchestrationPlan = await run_orchestrator(digests, account_choices)
-    except Exception:
-        logger.exception("Orchestrator agent failed for period %s", period_id)
+        prompt = _routing_prompt(digests, account_choices)
+        plan: RoutingPlan = (await router_agent.run(prompt, model=get_model(AGENT_MODEL))).output
+    except Exception as exc:
+        logger.exception("Router agent failed for period %s", period_id)
         yield {"event": "error", "message": "Orchestration agent failed"}
-        raise
+        raise AgentError("router failed") from exc
 
     logger.info(
-        "Orchestrator planned %d steps for period %s (from %d pending docs)",
+        "Router planned %d steps for period %s (from %d pending docs)",
         len(plan.steps),
         period_id,
         len(pending),
@@ -245,11 +270,10 @@ async def orchestrate_parse_stream(
     for step in plan.steps:
         logger.info(
             "Plan for document %s: resolved_type=%s, resolved_source_account_code=%s, "
-            "run_classifier=%s, type_reason=%r, source_account_reason=%r",
+            "type_reason=%r, source_account_reason=%r",
             step.document_id,
             step.resolved_type,
             step.resolved_source_account_code,
-            step.run_classifier,
             step.type_reason,
             step.source_account_reason,
         )
@@ -264,7 +288,7 @@ async def orchestrate_parse_stream(
     planned_ids = {step.document_id for step in plan.steps}
     missing = [d for d in pending if d.document_id not in planned_ids]
     for d in missing:
-        logger.warning("Orchestrator skipped document %s — recording as failed", d.document_id)
+        logger.warning("Router skipped document %s — recording as failed", d.document_id)
         yield {"event": "parsed", "file_name": d.file_name, "status": "failed"}
         failed += 1
 
@@ -273,7 +297,7 @@ async def orchestrate_parse_stream(
         doc = docs_by_id.get(step.document_id)
         if doc is None:
             logger.warning(
-                "Orchestrator returned unknown document_id %s — skipping", step.document_id
+                "Router returned unknown document_id %s — skipping", step.document_id
             )
             continue
 
@@ -289,7 +313,7 @@ async def orchestrate_parse_stream(
 
         if step.resolved_type != doc.document_type:
             logger.info(
-                "Orchestrator reclassified document %s: %s → %s (reason: %s)",
+                "Router reclassified document %s: %s → %s (reason: %s)",
                 doc.document_id,
                 doc.document_type,
                 step.resolved_type,
@@ -302,7 +326,7 @@ async def orchestrate_parse_stream(
             account = accounts_by_code.get(resolved_code)
             if account is None:
                 logger.warning(
-                    "Orchestrator returned unknown account_code %s for document %s — treating as unresolved",
+                    "Router returned unknown account_code %s for document %s — treating as unresolved",
                     resolved_code,
                     doc.document_id,
                 )
@@ -310,7 +334,7 @@ async def orchestrate_parse_stream(
             else:
                 if doc.source_account_code != account.account_code:
                     logger.info(
-                        "Orchestrator set source_account_code=%s on document %s (reason: %s)",
+                        "Router set source_account_code=%s on document %s (reason: %s)",
                         account.account_code,
                         doc.document_id,
                         step.source_account_reason,
@@ -338,7 +362,7 @@ async def orchestrate_parse_stream(
             }
             continue
 
-        if step.run_classifier:
+        if step.resolved_type in CLASSIFIED_TYPES:
             any_classifier_requested = True
 
         try:

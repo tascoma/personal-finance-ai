@@ -3,23 +3,27 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
-from app.dependencies import DbSession
 from app.dependencies.auth import get_current_user_id
+from app.dependencies.db import DbSession
 from app.models.document import Document
 from app.schemas.api_responses import CountResult, OperationResult, SourceAccountRequest
 from app.schemas.document import DocumentRead
-from app.services import classify as classify_service
 from app.services import document as document_service
 from app.services import journal as journal_service
-from app.services import parse as parse_service
 from app.services.file_readers import ParseError
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["documents"], dependencies=[Depends(get_current_user_id)])
+router = APIRouter(prefix="/periods/{period_id}/documents", tags=["documents"], dependencies=[Depends(get_current_user_id)])
 
 
-@router.post("/periods/{period_id}/documents", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
+def _found(doc: Document | None) -> DocumentRead:
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return DocumentRead.model_validate(doc)
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
 async def upload_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -40,7 +44,7 @@ async def upload_document(
     return DocumentRead.model_validate(doc)
 
 
-@router.delete("/periods/{period_id}/documents/{document_id}", response_model=OperationResult)
+@router.delete("/{document_id}")
 async def delete_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -54,37 +58,24 @@ async def delete_document(
     return OperationResult(ok=True)
 
 
-@router.post("/periods/{period_id}/documents/{document_id}/parse", response_model=DocumentRead)
+@router.post("/{document_id}/parse")
 async def parse_document(
     db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
 ) -> DocumentRead:
-    doc = await db.get(Document, document_id)
-    if doc is None or doc.period_id != period_id:
-        raise HTTPException(status_code=404, detail="Document not found")
     try:
-        await parse_service.parse_document(db, document_id=document_id)
+        doc = await document_service.parse_and_classify(db, period_id, document_id)
     except ParseError as exc:
         logger.info("Parse refused for document %s: %s", document_id, exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Parse failed for document %s: %s", document_id, exc, exc_info=True)
         raise HTTPException(status_code=500, detail="Document parsing failed") from exc
-
-    await db.refresh(doc)
-
-    if doc.document_type in ("bank_statement", "credit_card"):
-        try:
-            updated = await classify_service.classify_period(db, period_id)
-            logger.info("Auto-classified %d transactions after parsing document %s", updated, document_id)
-        except Exception:
-            logger.exception("Auto-classification failed after parsing document %s — continuing", document_id)
-
-    return DocumentRead.model_validate(doc)
+    return _found(doc)
 
 
-@router.post("/periods/{period_id}/documents/{document_id}/unpost", response_model=CountResult)
+@router.post("/{document_id}/unpost")
 async def unpost_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -95,18 +86,16 @@ async def unpost_document(
     return CountResult(count=unposted)
 
 
-@router.patch("/periods/{period_id}/documents/{document_id}/source-account", response_model=DocumentRead)
+@router.patch("/{document_id}/source-account")
 async def set_source_account(
     db: DbSession,
     period_id: uuid.UUID,
     document_id: uuid.UUID,
     body: SourceAccountRequest,
 ) -> DocumentRead:
-    doc = await db.get(Document, document_id)
-    if doc is None or doc.period_id != period_id:
-        raise HTTPException(status_code=404, detail="Document not found")
     try:
-        updated = await document_service.update_source_account(db, document_id, body.source_account_code)
+        return _found(
+            await document_service.set_source_account(db, period_id, document_id, body.source_account_code)
+        )
     except document_service.DocumentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return DocumentRead.model_validate(updated)

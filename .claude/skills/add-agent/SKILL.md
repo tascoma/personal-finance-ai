@@ -3,87 +3,66 @@ name: "add-agent"
 description: "Add a new Pydantic-AI agent with tools and dependency wiring"
 metadata:
   author: agent-webapp-template
-  version: 1.0.0
+  version: 2.0.0
 ---
 
-Add a new Pydantic-AI agent: define it in `agents/`, wire its API key from settings, expose it through a dependency factory, and keep tools thin.
+Add a new Pydantic-AI agent. The conventions, and why, are in `docs/agents.md`: read it first.
 
 ## Design rule
-Deterministic logic must not be delegated to the LLM. If a step can be expressed as plain Python (parsing, filtering, math, lookups, conditionals), implement it as a regular function and call it from a tool or service. Only use the LLM for steps that genuinely require language understanding, inference, or judgment. Agent tools should validate inputs, call a plain function, and return a structured result.
+Deterministic logic must not be delegated to the LLM. If a step can be expressed as plain Python (parsing, filtering, math, lookups), put it in a service and let a tool call it. Use the LLM only for language understanding, inference or judgment.
 
 ## Steps
 
-### 1. Agent definition (`backend/app/agents/<name>.py`)
-Define the agent. Wire the model and API key from `settings`. Use `@agent.tool_plain` for tools that don't need injected dependencies; use `@agent.tool` when the tool needs `RunContext` (e.g. to access `deps`).
+### 1. Agent (`backend/app/agents/<name>.py`)
+Configuration only: no model, no prompt building, no run function.
 
 ```python
-from pydantic_ai import Agent, RunContext
-from app.core.config import settings
-
-agent = Agent(
-    model=f"anthropic:{settings.anthropic_model}",
-    system_prompt="...",
-)
-
-# For tools with no agent-injected dependencies:
-@agent.tool_plain
-def my_tool(arg: str) -> str:
-    return _compute(arg)  # delegate to a plain function
-
-# For tools that need deps injected via Agent(deps_type=MyDeps):
-@agent.tool
-async def my_tool_with_deps(ctx: RunContext[MyDeps], arg: str) -> str:
-    return await ctx.deps.some_service.do_thing(arg)
-```
-
-If the agent needs structured output, pass `result_type=MyResponseSchema` to `Agent(...)`.
-
-### 2. Dependency factory (`backend/app/dependencies/<name>.py`)
-Expose the agent through a `Depends()`-compatible factory so routes receive it via injection and tests can swap it.
-
-```python
-from app.agents.<name> import agent
 from pydantic_ai import Agent
 
-def get_<name>_agent() -> Agent:
-    return agent
+INSTRUCTIONS = "..."
+
+<name>_agent = Agent(name="<name>", output_type=MyOutput, instructions=INSTRUCTIONS)
 ```
 
-If the agent uses `deps_type`, build and inject the deps object here too.
-
-### 3. Use in a route or service
-Inject the agent via `Depends()` in the route, pass it to the service.
+### 2. Service (`backend/app/services/<area>.py`)
+The service builds the prompt and runs the agent. If its route reports failures, wrap them:
 
 ```python
-from app.dependencies.<name> import get_<name>_agent
+from app.agents.<name> import <name>_agent
+from app.agents.models import AGENT_MODEL, AgentError, get_model
 
-@router.post("/run")
-async def run_agent(
-    payload: RunRequest,
-    agent = Depends(get_<name>_agent),
-):
-    result = await agent.run(payload.prompt)
-    return {"output": result.data}
+try:
+    result = await <name>_agent.run(prompt, model=get_model(AGENT_MODEL))
+except Exception as exc:
+    logger.exception("<name> failed")
+    raise AgentError("<name> failed") from exc
+return result.output
 ```
 
-### 4. Tests (`backend/tests/test_<name>_agent.py`)
-Override the dependency in tests to inject a stub or a fixture agent with a test model. Test tool logic by calling the plain functions directly — no LLM call needed.
+Add the service module to `AGENT_SERVICES` in `tests/conftest.py`.
+
+### 3. Tools, only if the agent must look things up (`backend/app/tools/<domain>.py`)
+Thin functions with an `Args:` docstring that call a service, gathered into one toolset. Read deps from `ctx.deps` (`app/agents/deps.py`), never from tool arguments.
 
 ```python
-from app.main import app
-from app.dependencies.<name> import get_<name>_agent
-
-def override_agent():
-    return stub_agent  # a minimal Agent pointed at a test model
-
-app.dependency_overrides[get_<name>_agent] = override_agent
+<domain>_toolset: FunctionToolset[PeriodDeps] = FunctionToolset(
+    [tool_a, tool_b], id="<domain>", require_parameter_descriptions=True,
+    sequential=True,  # when the tools share ctx.deps.db
+)
 ```
+
+Register it with `toolsets=[<domain>_toolset]`, `deps_type=PeriodDeps`, `retries={"tools": 2}`, and pass `deps=` to `agent.run` in the service.
+
+### 4. Skills, only for multi-step procedures (`backend/app/skills/<skill>/SKILL.md`)
+Frontmatter `name` and `description` ("what it does. Use when…"), then numbered steps naming the tools. Register with `Skills("skills", include=[...], workspace=LocalWorkspaceBackend(APP_DIR), missing_directories="error")` from `pydantic_ai_harness`.
+
+### 5. Route
+Thin: take `db: DbSession` (`get_db`), call the service, map `AgentError` to a 502.
+
+### 6. Tests
+- Service tests for the queries and maths the tools call.
+- Service and route tests stub the run: `stub_agent(monkeypatch, <name>_agent, AsyncMock(return_value=output))`.
+- Wiring test, if it has tools or skills: `with <name>_agent.override(model=FunctionModel(...))`, a model that loads the skill, calls the tools and returns the output; assert the skill body and tool results reached the model. See the end of `tests/test_reconciliation.py`.
 
 ## Verification
-Run from `backend/`:
-
-```bash
-uv run pytest tests/test_<name>_agent.py -v
-```
-
-Confirm the route returns the expected schema. If the agent calls external APIs, mock at the dependency layer, not inside the agent itself.
+From `backend/`: `uv run pytest -q && uv run ruff check app tests`.

@@ -10,22 +10,31 @@ adjusting entry rather than treating the gap as a bookkeeping error.
 import logging
 import uuid
 from decimal import Decimal
-from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.deps import PeriodDeps
+from app.agents.models import AGENT_MODEL, AgentError, get_model
+from app.agents.reconciliation import AccountGap, ReconciliationAnalysis, reconciliation_agent
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
-from app.schemas.reconciliation import EquityRollupPreview, TempAccountLine, TempAccountPreview
+from app.schemas.api_responses import (
+    AccountAnalysisSchema,
+    ReconcilePageResponse,
+    ReconciliationAnalysisSchema,
+)
+from app.schemas.period import PeriodRead
+from app.schemas.reconciliation import (
+    EquityRollupPreview,
+    ReconciliationDetail,
+    TempAccountLine,
+    TempAccountPreview,
+)
 from app.services import journal as journal_service
-from app.services.scrub import scrub_descriptions_for_prompt
-
-if TYPE_CHECKING:
-    from app.agents.reconciliation import AccountGap
 
 logger = logging.getLogger(__name__)
 
@@ -670,16 +679,12 @@ async def post_equity_rollup(
     return entry
 
 
-async def build_account_gaps(db: AsyncSession, period: Period) -> list["AccountGap"]:
+async def build_account_gaps(db: AsyncSession, period: Period) -> list[AccountGap]:
     """Collect the reconciliation gaps worth sending to the analysis agent.
 
-    Lives here rather than in the route so the PII scrub travels with the data:
-    this is the only agent whose prompt is assembled from user-supplied journal
-    text, and the scrub was previously applied in the route handler, so a second
-    caller of `run_reconciliation_agent` would have bypassed it entirely.
+    Only numbers and chart-of-accounts names: the agent reads entry text through its
+    ledger tools, which scrub it (see `app.services.account_activity`).
     """
-    from app.agents.reconciliation import AccountGap
-
     recon_rows = await db.scalars(
         select(Reconciliation).where(Reconciliation.period_id == period.period_id)
     )
@@ -690,34 +695,110 @@ async def build_account_gaps(db: AsyncSession, period: Period) -> list["AccountG
         info = balances.get(row.account_code, {})
         if row.gap == 0 or info.get("is_investment", False):
             continue
-
-        recent = await db.scalars(
-            select(JournalEntry.description)
-            .join(JournalLine, JournalLine.entry_id == JournalEntry.entry_id)
-            .where(
-                JournalEntry.period_id == period.period_id,
-                JournalLine.account_code == row.account_code,
-            )
-            .order_by(JournalEntry.entry_date.desc())
-            .limit(5)
-        )
-        account_name = info.get("account_name", "")
-        # Descriptions derive from statement text and carry the same
-        # identifiers. The account name is a keep_term: it comes from the chart
-        # of accounts, and the agent needs it to reason about the gap.
-        descriptions = scrub_descriptions_for_prompt(
-            list(recent.all()),
-            keep_terms=[account_name],
-            context="reconciliation gap analysis",
-        )
         gaps.append(
             AccountGap(
                 account_code=row.account_code,
-                account_name=account_name,
+                account_name=info.get("account_name", ""),
                 computed_balance=row.computed_balance,
                 stated_balance=row.stated_balance,
                 gap=row.gap,
-                recent_entry_descriptions=descriptions,
             )
         )
     return gaps
+
+
+async def analyze_gaps(db: AsyncSession, period: Period) -> ReconciliationAnalysis | None:
+    """Ask the reconciliation agent why each non-investment gap exists. None if there are none.
+
+    The agent's tools read user-supplied ledger text, which can carry prompt-injection
+    content. Its output is advisory only, shown to the user, and its tools only read,
+    so the blast radius is limited to bad advice.
+    """
+    gaps = await build_account_gaps(db, period)
+    if not gaps:
+        return None
+    prompt = "\n".join(gap.model_dump_json() for gap in gaps)
+    try:
+        result = await reconciliation_agent.run(
+            prompt,
+            model=get_model(AGENT_MODEL),
+            deps=PeriodDeps(db=db, period_id=period.period_id),
+        )
+    except Exception as exc:
+        logger.exception("Reconciliation agent failed for period %s", period.period_id)
+        raise AgentError("reconciliation analysis failed") from exc
+    return result.output
+
+
+async def build_page(
+    db: AsyncSession,
+    period: Period,
+    analysis: ReconciliationAnalysis | None = None,
+    balances: dict[int, dict] | None = None,
+) -> ReconcilePageResponse:
+    """Everything the reconcile page shows: per-account results, previews and any analysis."""
+    period_id = period.period_id
+    recon_rows = await db.scalars(
+        select(Reconciliation).where(Reconciliation.period_id == period_id)
+    )
+    raw_rows = list(recon_rows.all())
+    ran = len(raw_rows) > 0
+
+    if ran:
+        if balances is None:
+            balances = await compute_account_balances(db, period)
+        details: list[ReconciliationDetail] = [
+            ReconciliationDetail(
+                recon_id=row.recon_id,
+                period_id=row.period_id,
+                account_code=row.account_code,
+                account_name=balances.get(row.account_code, {}).get("account_name", ""),
+                is_investment=balances.get(row.account_code, {}).get("is_investment", False),
+                beginning_balance=balances.get(row.account_code, {}).get("beginning_balance", row.computed_balance),
+                period_net_change=balances.get(row.account_code, {}).get(
+                    "period_net_change", _ZERO
+                ),
+                computed_balance=row.computed_balance,
+                stated_balance=row.stated_balance,
+                gap=row.gap,
+                status=row.status,
+                run_at=row.run_at,
+            )
+            for row in raw_rows
+        ]
+    else:
+        details = []
+
+    has_gaps = any(d.gap != 0 for d in details)
+    has_investment_gaps = any(d.gap != 0 and d.is_investment for d in details)
+    has_non_investment_gaps = any(d.gap != 0 and not d.is_investment for d in details)
+
+    temp_preview = await compute_temp_account_preview(db, period)
+    equity_preview = await compute_equity_rollup_preview(db, period)
+
+    analysis_schema: ReconciliationAnalysisSchema | None = None
+    if analysis is not None:
+        analysis_schema = ReconciliationAnalysisSchema(
+            accounts=[
+                AccountAnalysisSchema(
+                    account_code=a.account_code,
+                    likely_causes=a.likely_causes,
+                    suggested_actions=a.suggested_actions,
+                    severity=a.severity,
+                )
+                for a in analysis.accounts
+            ],
+            overall_summary=analysis.overall_summary,
+        )
+
+    return ReconcilePageResponse(
+        period=PeriodRead.model_validate(period),
+        details=details,
+        ran=ran,
+        has_gaps=has_gaps,
+        has_investment_gaps=has_investment_gaps,
+        has_non_investment_gaps=has_non_investment_gaps,
+        analysis=analysis_schema,
+        temp_preview=temp_preview,
+        equity_preview=equity_preview,
+    )

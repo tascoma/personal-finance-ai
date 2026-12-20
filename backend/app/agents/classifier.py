@@ -1,10 +1,9 @@
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
+from pydantic_ai import Agent
 
-from app.agents._base import build_agent, run_agent
-
-SYSTEM_PROMPT = (
+INSTRUCTIONS = (
     "You are a personal finance bookkeeper. Given a list of bank or credit-card "
     "transactions and a chart of accounts, classify each transaction into the most "
     "appropriate account. Source account type matters: for an Asset source (e.g. "
@@ -36,8 +35,4 @@ class ClassifierOutput(BaseModel):
     suggestions: list[TxnSuggestion]
 
 
-agent = build_agent(ClassifierOutput, SYSTEM_PROMPT)
-
-
-async def run_classifier(user_prompt: str) -> ClassifierOutput:
-    return await run_agent(agent, "classifier", user_prompt)
+classifier_agent = Agent(name="classifier", output_type=ClassifierOutput, instructions=INSTRUCTIONS)
