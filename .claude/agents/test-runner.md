@@ -1,6 +1,6 @@
 ---
 name: test-runner
-description: "Runs the backend and frontend checks (pytest, ruff, alembic check, vitest, eslint, tsc) and reports only what failed. Use proactively after any code change instead of running the suites in the main session, so long test output stays out of its context."
+description: "Runs the backend and frontend checks (pytest, ruff, alembic check, vitest, oxlint, tsc) and reports only what failed. Use proactively after any code change instead of running the suites in the main session, so long test output stays out of its context."
 tools: Bash, Read, Grep, Glob
 model: haiku
 ---
