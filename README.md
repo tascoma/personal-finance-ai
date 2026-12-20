@@ -196,31 +196,33 @@ Locally, copy `frontend/.env.example` to `frontend/.env.local` and fill in the s
 
 ## Monthly close workflow
 
-Each accounting period follows a linear status progression. Here's the full workflow from period creation to close.
+A period is `open` or `closed`. The close wizard (`/periods/:id/close`) takes an open month from uploaded documents to closed in six steps. The backend's `workflows/close.py` decides which step the month is on and what's blocking it; each step is one click and one call to `/periods/:id/close/...`, which either finishes or changes nothing and says why. Reloading, or opening the month on another device, lands on the same step.
 
-### 1. Open a period
+Create the month's period first. Each calendar month can have at most one.
 
-Create a new accounting period for the month. Each calendar month can have at most one period.
+### 1. Documents
 
-### 2. Upload documents
+Upload bank and credit-card statements, paystubs and mortgage statements (PDF, CSV or XLSX), set each one's source account, and click Parse. The router, the extractors and the classifier stage the transactions (see [AI agents](#ai-agents)). A description you've posted before, always to the same account, gets that account from history (confidence 0.95) without a model call.
 
-Upload supporting documents — bank/credit card statements, paystubs, mortgage statements. The system accepts PDF, CSV, and XLSX formats. AI agents parse each document and stage extracted transactions for review.
+### 2. Review
 
-### 3. Classify transactions
+Check the suggested accounts, change any that are wrong, and approve or reject each transaction. Low-confidence suggestions (<0.7) are flagged.
 
-Set the source account (e.g., the checking account) for each document. Run the AI classifier to assign suggested account codes and confidence scores to unclassified transactions. A description you've posted before, always to the same account, gets that account from history (confidence 0.95) without a model call. Low-confidence suggestions (<0.7) are flagged for manual review. Approve or reject each transaction.
+### 3. Post
 
-### 4. Post to journal
+Post the approved transactions to the general ledger as double-entry journal entries, and add manual entries if needed. Rows that can't post are listed with the reason.
 
-Review approved transactions and optionally add manual journal entries for adjustments. Post all approved transactions to the general ledger as double-entry journal entries.
+### 4. Balances
+
+Enter month-end stated balances. Balances a statement printed (a bank export's running balance, a mortgage statement's outstanding principal) and unchanged balances carried forward from last month arrive filled in.
 
 ### 5. Reconcile
 
-Enter stated ending balances from bank statements. Balances a statement printed (a bank export's running balance, a mortgage statement's outstanding principal) and unchanged balances carried forward from last month arrive filled in. Run the reconciliation engine to compute the gap between book and stated balances. When gaps remain, the AI reconciliation analyzer runs on its own and lists likely causes (missing or unparsed statements, unposted rows, duplicates, timing differences). Post adjusting entries where needed.
+Compare book balances with stated balances. Unrealized gains and losses on investment accounts are posted for you. When gaps remain, the AI reconciliation analyzer runs on its own and lists likely causes (missing or unparsed statements, unposted rows, duplicates, timing differences); post adjusting entries where needed and reconcile again.
 
 ### 6. Close
 
-Post closing entries to zero out income and expense accounts and roll net income into equity. Close the period. Closed periods can be reopened for corrections.
+Close month posts the closing entries, rolls net income into equity and closes the period, all in one transaction. A closed period can be reopened from its Period page for corrections.
 
 ## AI agents
 
@@ -228,7 +230,7 @@ The app uses a small set of focused Pydantic-AI agents (each = instructions + on
 
 | Agent | Role | When it runs |
 |---|---|---|
-| **Router** | Reads a digest (filename + declared type + a short content peek) for every pending document and returns a routing plan — the resolved type and source account for each document. Code decides whether classification follows | Once per "Parse" click |
+| **Router** | Reads a digest (filename + declared type + a short content peek) for every pending document and returns a routing plan — the resolved type and source account for each document. Code decides whether classification follows | Once per Parse click in the Documents step |
 | **Statement Extractor** | Extracts date, description, and signed amount per transaction from bank / credit-card / investment statement PDFs | Per document, when the router routes there |
 | **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when the router routes there |
 | **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when the router routes there |
@@ -285,9 +287,9 @@ Walk-through of one "Parse" click:
 1. **Digest build** — ingest reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the router.
 2. **Single router call** — one LLM call with the batch of digests returns a `RoutingPlan` covering every document. The router is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
 3. **Type correction is persisted** — if the router's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
-4. **Per-document extraction** — the service calls the existing `parse_document` flow, which dispatches to the right extractor agent (or a deterministic CSV/XLSX mapper) based on the resolved type and file extension. A failure on one document does not abort the others.
+4. **Per-document extraction** — each file is downloaded and decoded once. Ingest prepares every document in order (redaction, learning private terms), runs the extractor agents (or the deterministic CSV/XLSX mapper) for all of them concurrently, at most four model calls at a time, then saves their rows in order. A failure on one document does not abort the others.
 5. **Optional classification** — decided in code, not by the model: if any bank or credit-card statement parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores. Rows whose description was always posted to one account in earlier months are matched from history first and skip the model.
-6. **Result** — the endpoint returns an `OrchestrationResult` with per-document outcomes (declared type, resolved type, whether reclassified, success/error) plus aggregate counts for the UI to display.
+6. **Progress** — the endpoint streams server-sent events (`planning`, `planned`, `parsing` and `parsed` per document, `classifying`, `complete` with the counts), and the Documents step shows them as they arrive.
 
 ## Project structure
 
