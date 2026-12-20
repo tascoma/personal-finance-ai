@@ -246,7 +246,7 @@ flowchart TD
     User([User])
     Upload[Upload N documents<br/>multi-file picker]
     Click{{Click Parse}}
-    Route["POST /periods/:id/orchestrate-parse"]
+    Route["POST /periods/:id/orchestrate-parse/stream"]
     Digest["Build per-document digest<br/>filename, declared type, content peek"]
     Orch[["Router Agent<br/>1 LLM call for whole batch"]]
     Plan["RoutingPlan<br/>resolved_type + source account per doc"]
@@ -351,4 +351,4 @@ personal-finance-ai/
 
 **Journal Entry / Journal Line** — A double-entry journal entry header with one or more debit/credit lines. The DB enforces that exactly one of `debit_amount` or `credit_amount` is non-zero per line.
 
-**Reconciliation** — A per-account, per-period record comparing the computed book balance (from journal entries) against the user-entered stated balance. Gap = stated − computed. Status: `pending` (gap exists), `reconciled` (gap = 0), or `adjusted` (adjusting entry posted).
+**Reconciliation** — A per-account, per-period record comparing the computed book balance (from journal entries) against the user-entered stated balance. Gap = stated − computed. Status: `pending` (gap exists) or `reconciled` (gap = 0).
