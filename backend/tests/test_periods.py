@@ -28,14 +28,42 @@ async def test_month_bounds_handles_leap_year():
 async def test_create_period_service(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     assert period.period_start == date(2026, 1, 1)
     assert period.period_end == date(2026, 1, 31)
     assert period.status == "open"
 
 
+async def test_service_flushes_but_does_not_commit(session_factory):
+    async with session_factory() as session:
+        await period_service.create_period(session, 2026, 1)
+        await session.rollback()
+    async with session_factory() as session:
+        assert (await session.scalar(select(func.count()).select_from(Period))) == 0
+
+
+async def test_failed_request_rolls_back_the_flushed_write(
+    client: AsyncClient, session_factory, monkeypatch
+):
+    """A route's write is one transaction: if the request dies after the service
+    flushed, nothing is saved."""
+    real_create = period_service.create_period
+
+    async def create_then_fail(*args, **kwargs):
+        await real_create(*args, **kwargs)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(period_service, "create_period", create_then_fail)
+    with pytest.raises(RuntimeError):
+        await client.post("/api/periods", json={"year": 2026, "month": 1})
+    async with session_factory() as session:
+        assert (await session.scalar(select(func.count()).select_from(Period))) == 0
+
+
 async def test_create_period_duplicate_rejected(session_factory):
     async with session_factory() as session:
         await period_service.create_period(session, 2026, 1)
+        await session.commit()
         with pytest.raises(period_service.PeriodError):
             await period_service.create_period(session, 2026, 1)
 
@@ -43,8 +71,10 @@ async def test_create_period_duplicate_rejected(session_factory):
 async def test_close_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
         await period_service.close_period(session, pid)
+        await session.commit()
 
         refreshed = await session.get(Period, pid)
         assert refreshed.status == "closed"
@@ -54,7 +84,9 @@ async def test_close_period(session_factory):
 async def test_close_already_closed_period_rejected(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         await period_service.close_period(session, period.period_id)
+        await session.commit()
         with pytest.raises(period_service.PeriodError):
             await period_service.close_period(session, period.period_id)
 
@@ -62,9 +94,12 @@ async def test_close_already_closed_period_rejected(session_factory):
 async def test_delete_any_status(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
         await period_service.close_period(session, pid)
+        await session.commit()
         await period_service.delete_period(session, pid)
+        await session.commit()
         remaining = await session.scalar(select(Period).where(Period.period_id == pid))
         assert remaining is None
 
@@ -72,8 +107,10 @@ async def test_delete_any_status(session_factory):
 async def test_delete_open_succeeds(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
         await period_service.delete_period(session, pid)
+        await session.commit()
 
         remaining = await session.scalar(select(Period).where(Period.period_id == pid))
         assert remaining is None
@@ -91,6 +128,7 @@ async def test_delete_period_removes_all_children(session_factory):
                     sub_category="Food", normal_balance="debit"),
         ])
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
 
         doc = Document(
@@ -153,6 +191,7 @@ async def test_delete_period_removes_all_children(session_factory):
         await session.commit()
 
         await period_service.delete_period(session, pid)
+        await session.commit()
 
     async with session_factory() as session:
         assert await session.scalar(select(Period).where(Period.period_id == pid)) is None
@@ -167,9 +206,12 @@ async def test_delete_period_removes_all_children(session_factory):
 async def test_reopen_period_service(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
         await period_service.close_period(session, pid)
+        await session.commit()
         reopened = await period_service.reopen_period(session, pid)
+        await session.commit()
         assert reopened.status == "open"
         assert reopened.closed_at is None
 
@@ -177,6 +219,7 @@ async def test_reopen_period_service(session_factory):
 async def test_reopen_non_closed_period_rejected(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         with pytest.raises(period_service.PeriodError):
             await period_service.reopen_period(session, period.period_id)
 
@@ -272,8 +315,10 @@ async def test_closed_period_refuses_edits(client: AsyncClient, session_factory)
 async def test_delete_period_removes_stored_files(session_factory, store):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
         pid = period.period_id
         other = await period_service.create_period(session, 2026, 2)
+        await session.commit()
         keys = []
         for i in range(2):
             key = f"{pid}/doc{i}.csv"
@@ -291,9 +336,11 @@ async def test_delete_period_removes_stored_files(session_factory, store):
         ))
         await session.commit()
 
-        await period_service.delete_period(session, pid)
+        removed = await period_service.delete_period(session, pid)
+        await session.commit()
 
-    assert set(store.files) == {other_key}
+    assert sorted(removed) == sorted(keys)
+    assert other_key in store.files
 
 
 async def test_delete_period_via_api(client: AsyncClient, session_factory):

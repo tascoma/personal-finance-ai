@@ -27,13 +27,13 @@ async def register_device_token(
         existing.user_id = user_id
         existing.bundle_id = body.bundle_id
         existing.last_seen_at = now
-        await db.commit()
+        await db.flush()
         await db.refresh(existing)
         return existing
 
     token = DeviceToken(user_id=user_id, apns_token=body.apns_token, bundle_id=body.bundle_id)
     db.add(token)
-    await db.commit()
+    await db.flush()
     await db.refresh(token)
     return token
 
@@ -46,4 +46,4 @@ async def delete_device_token(db: AsyncSession, apns_token: str, user_id: uuid.U
             DeviceToken.apns_token == apns_token, DeviceToken.user_id == user_id
         )
     )
-    await db.commit()
+    await db.flush()

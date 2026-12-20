@@ -37,7 +37,7 @@ from app.services import classify as classify_service
 from app.services import parse as parse_service
 from app.services import scrub
 from app.services import term as term_service
-from app.services.document import read_file
+from app.services.document import mark_parse_failed, read_file
 from app.services.file_readers import (
     ParseError,
     extract_csv_rows,
@@ -197,6 +197,16 @@ def _routing_prompt(digests: list[DocumentDigest], accounts: list[AccountChoice]
             f"content_peek:\n{d.content_peek}"
         )
     return "\n\n---\n\n".join(blocks)
+
+
+async def _record_parse_failure(db: AsyncSession, document_id: uuid.UUID) -> None:
+    """Mark the document failed and commit. Its savepoint already undid the parse's rows."""
+    try:
+        await mark_parse_failed(db, document_id)
+        await db.commit()
+    except Exception:
+        logger.exception("Could not mark document %s failed", document_id)
+        await db.rollback()
 
 
 async def orchestrate_parse_stream(
@@ -370,7 +380,11 @@ async def orchestrate_parse_stream(
             any_classifier_requested = True
 
         try:
-            txn_count = await parse_service.parse_document(db, doc_id)
+            # A savepoint per document: a failure undoes only this document's
+            # rows, and the other pending documents stay loaded in the session.
+            async with db.begin_nested():
+                txn_count = await parse_service.parse_document(db, doc_id)
+            await db.commit()
             parsed += 1
             yield {
                 "event": "parsed",
@@ -388,6 +402,7 @@ async def orchestrate_parse_stream(
                 step.resolved_type,
                 exc,
             )
+            await _record_parse_failure(db, doc_id)
             failed += 1
             yield {
                 "event": "parsed",
@@ -403,10 +418,7 @@ async def orchestrate_parse_stream(
                 file_name,
                 step.resolved_type,
             )
-            try:
-                await db.rollback()
-            except Exception:
-                logger.exception("Failed to roll back session after parse error for document %s", doc_id)
+            await _record_parse_failure(db, doc_id)
             failed += 1
             yield {
                 "event": "parsed",
@@ -421,6 +433,7 @@ async def orchestrate_parse_stream(
         yield {"event": "classifying"}
         try:
             classifier_updated = await classify_service.classify_period(db, period_id)
+            await db.commit()
             logger.info(
                 "Classifier updated %d transactions for period %s after orchestration",
                 classifier_updated,

@@ -47,6 +47,7 @@ async def session_factory(db_engine):
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -54,6 +55,7 @@ async def open_period(session_factory):
 async def journal_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -128,6 +130,7 @@ async def test_classify_updates_suggestion(session_factory, statement_doc, open_
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 1
     async with session_factory() as session:
@@ -147,6 +150,7 @@ async def test_classify_flags_low_confidence(session_factory, statement_doc, ope
 
     async with session_factory() as session:
         await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         updated = await session.get(RawTransaction, txn.raw_txn_id)
@@ -161,6 +165,7 @@ async def test_classify_skips_paystub_txns(session_factory, paystub_doc, open_pe
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
     mock_run.assert_not_called()
@@ -174,6 +179,7 @@ async def test_classify_skips_already_classified(session_factory, statement_doc,
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
     mock_run.assert_not_called()
@@ -187,6 +193,7 @@ async def test_classify_skips_duplicates(session_factory, statement_doc, open_pe
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
 
@@ -201,6 +208,7 @@ async def test_classify_ignores_unknown_account_code(session_factory, statement_
 
     async with session_factory() as session:
         count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
     async with session_factory() as session:
@@ -399,6 +407,7 @@ async def test_classify_scrubs_the_prompt_but_stores_the_verbatim_description(
     stub_agent(monkeypatch, classifier_agent, fake_classifier)
     async with session_factory() as session:
         await classify_service.classify_period(session, journal_period.period_id)
+        await session.commit()
 
     assert "Zach John" not in seen["prompt"]
     async with session_factory() as session:

@@ -77,6 +77,7 @@ async def session_factory(db_engine):
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -317,17 +318,17 @@ async def test_orchestrate_one_failure_does_not_block_others(
     stub_agent(monkeypatch, router_agent,
         AsyncMock(return_value=RoutingPlan(steps=[
             DocumentPlan(
-                document_id=csv_bank_doc.document_id,
-                resolved_type="bank_statement",
-                type_reason="ok",
-                resolved_source_account_code=100101,
-                source_account_reason="Checking account.",
-            ),
-            DocumentPlan(
                 document_id=bad.document_id,
                 # Force a path that mismatches the file: paystub requires .pdf
                 resolved_type="paystub",
                 type_reason="(forced bad route to trigger failure)",
+                resolved_source_account_code=100101,
+                source_account_reason="Checking account.",
+            ),
+            DocumentPlan(
+                document_id=csv_bank_doc.document_id,
+                resolved_type="bank_statement",
+                type_reason="ok",
                 resolved_source_account_code=100101,
                 source_account_reason="Checking account.",
             ),
@@ -339,6 +340,15 @@ async def test_orchestrate_one_failure_does_not_block_others(
 
     assert result.parsed == 1
     assert result.failed == 1
+
+    # The failure is recorded, and the document after it still parsed and saved.
+    async with session_factory() as session:
+        assert (await session.get(Document, bad.document_id)).parse_status == "failed"
+        assert (await session.get(Document, csv_bank_doc.document_id)).parse_status == "complete"
+        rows = (await session.scalars(
+            select(RawTransaction).where(RawTransaction.document_id == csv_bank_doc.document_id)
+        )).all()
+    assert rows
 
 
 async def test_orchestrate_unresolved_source_account_is_needs_review(

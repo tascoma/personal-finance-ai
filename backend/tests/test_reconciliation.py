@@ -84,7 +84,9 @@ async def session_factory(db_engine):
 async def _make_period(factory, year: int, month: int) -> Period:
     """Create an open period."""
     async with factory() as s:
-        return await period_service.create_period(s, year, month)
+        period = await period_service.create_period(s, year, month)
+        await s.commit()
+    return period
 
 
 async def _post_journal_lines(
@@ -103,6 +105,7 @@ async def _post_journal_lines(
             source_type="adjusting",
             lines=[(code, debit, credit, None) for code, debit, credit in lines],
         )
+        await s.commit()
     return entry
 
 
@@ -248,6 +251,7 @@ async def test_reconciled_status_when_gap_zero(session_factory):
 
     async with session_factory() as s:
         rows, _ = await recon_service.run_reconciliation(s, current.period_id)
+        await s.commit()
 
     assert len(rows) == 1
     assert rows[0].status == "reconciled"
@@ -265,6 +269,7 @@ async def test_pending_status_when_gap_nonzero(session_factory):
 
     async with session_factory() as s:
         rows, _ = await recon_service.run_reconciliation(s, current.period_id)
+        await s.commit()
 
     assert rows[0].status == "pending"
     assert rows[0].gap == Decimal("200")   # stated - computed = 1200 - 1000
@@ -277,8 +282,10 @@ async def test_run_idempotent(session_factory):
 
     async with session_factory() as s:
         await recon_service.run_reconciliation(s, current.period_id)
+        await s.commit()
     async with session_factory() as s:
         await recon_service.run_reconciliation(s, current.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         rows = (await s.scalars(
@@ -497,6 +504,7 @@ async def test_compute_temp_preview_closing_posted_flag(session_factory):
                 (300103, _ZERO, Decimal("500"), "Net income to equity"),
             ],
         )
+        await s.commit()
 
     async with session_factory() as s:
         period_obj = await s.get(Period, period.period_id)
@@ -536,6 +544,7 @@ async def test_post_closing_entries_profit(session_factory):
 
     async with session_factory() as s:
         entry = await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         lines = (await s.scalars(
@@ -576,6 +585,7 @@ async def test_post_closing_entries_net_loss(session_factory):
 
     async with session_factory() as s:
         entry = await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         lines = (await s.scalars(
@@ -601,6 +611,7 @@ async def test_post_closing_entries_idempotency(session_factory):
 
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         with pytest.raises(ReconciliationError, match="already posted"):
@@ -657,6 +668,7 @@ async def test_compute_equity_rollup_preview_after_closing(session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         period_obj = await s.get(Period, period.period_id)
@@ -675,8 +687,10 @@ async def test_compute_equity_rollup_preview_rollup_posted_flag(session_factory)
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
     async with session_factory() as s:
         await recon_service.post_equity_rollup(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         period_obj = await s.get(Period, period.period_id)
@@ -713,9 +727,11 @@ async def test_post_equity_rollup_profit(session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         entry = await recon_service.post_equity_rollup(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         lines = (await s.scalars(
@@ -746,9 +762,11 @@ async def test_post_equity_rollup_net_loss(session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         entry = await recon_service.post_equity_rollup(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         lines = (await s.scalars(
@@ -769,8 +787,10 @@ async def test_post_equity_rollup_idempotency(session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
     async with session_factory() as s:
         await recon_service.post_equity_rollup(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         with pytest.raises(ReconciliationError, match="already posted"):
@@ -795,8 +815,10 @@ async def test_closing_posted_flag_unaffected_by_equity_rollup(session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
     async with session_factory() as s:
         await recon_service.post_equity_rollup(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         period_obj = await s.get(Period, period.period_id)
@@ -817,6 +839,7 @@ async def test_post_equity_rollup_route(client, session_factory):
     ])
     async with session_factory() as s:
         await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     response = await client.post(f"/api/periods/{period.period_id}/reconcile/post-equity-rollup")
     assert response.status_code == 200
@@ -883,6 +906,7 @@ async def test_new_income_account_aggregates_in_statement_and_closing(session_fa
     # 2) Period close sweeps the new account into equity (300103).
     async with session_factory() as s:
         entry = await recon_service.post_closing_entries(s, period.period_id)
+        await s.commit()
 
     async with session_factory() as s:
         closing_lines = (await s.scalars(
@@ -1013,6 +1037,7 @@ async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):
     await _set_stated_balance(session_factory, period.period_id, 100101, Decimal("-54.50"))
     async with session_factory() as s:
         await recon_service.run_reconciliation(s, period.period_id)
+        await s.commit()
     with reconciliation_agent.override(model=FunctionModel(reply)):
         async with session_factory() as s:
             result = await recon_service.analyze_gaps(s, period)

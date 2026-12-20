@@ -43,6 +43,7 @@ async def classify_transactions(
         count = await classify_service.classify_period(db, period_id)
     except AgentError as exc:
         raise HTTPException(status_code=502, detail="Classification failed") from exc
+    await db.commit()
     logger.info("Classified %d transactions for period %s", count, period_id)
     return CountResult(count=count)
 
@@ -57,6 +58,7 @@ async def post_transactions(
         count = await journal_service.post_period(db, period.period_id)
     except journal_service.JournalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     logger.info("Posted %d transactions for period %s", count, period_id)
     return CountResult(count=count)
 
@@ -69,9 +71,11 @@ async def create_manual_journal_entry(
     period: OpenPeriod,
 ) -> JournalEntryWithLines:
     try:
-        return await journal_service.create_entry_from_request(db, period, body)
+        entry = await journal_service.create_entry_from_request(db, period, body)
     except journal_service.JournalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return entry
 
 
 @router.delete("/journal/entries/{entry_id}")
@@ -85,5 +89,6 @@ async def delete_journal_entry(
         await journal_service.delete_entry(db, entry_id, period_id)
     except journal_service.JournalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     logger.info("Deleted journal entry %s from period %s", entry_id, period_id)
     return OperationResult(ok=True)

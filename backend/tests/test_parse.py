@@ -129,6 +129,7 @@ async def session_factory(db_engine):
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -246,6 +247,7 @@ RAW_STATEMENT_TEXT = (
 async def test_csv_statement_parses_rows(session_factory, csv_document):
     async with session_factory() as session:
         count = await parse_service.parse_document(session, csv_document.document_id)
+        await session.commit()
     assert count == 3
 
     async with session_factory() as session:
@@ -298,6 +300,7 @@ async def test_new_bank_format_parses_split_debit_credit(
         count = await parse_service.parse_document(
             session, new_format_csv_document.document_id
         )
+        await session.commit()
     assert count == 2  # the Pending row is not posted
 
     async with session_factory() as session:
@@ -348,6 +351,7 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
 
     async with session_factory() as session:
         count = await parse_service.parse_document(session, doc.document_id)
+        await session.commit()
     assert count == 2
 
     async with session_factory() as session:
@@ -364,6 +368,7 @@ async def test_unknown_layout_falls_back_to_the_schema_mapper(
 async def test_xlsx_credit_card_signs_match(session_factory, xlsx_document):
     async with session_factory() as session:
         count = await parse_service.parse_document(session, xlsx_document.document_id)
+        await session.commit()
     assert count == 2
 
     async with session_factory() as session:
@@ -397,6 +402,7 @@ async def test_paystub_maps_known_labels_and_flags_unknown(
     )
     async with session_factory() as session:
         count = await parse_service.parse_document(session, paystub_document.document_id)
+        await session.commit()
     # net_pay is now included as a transaction line; 3 P&L + 1 net_pay = 4 rows.
     assert count == 4
 
@@ -446,6 +452,7 @@ async def test_paystub_with_two_periods_extracts_all_lines(
     )
     async with session_factory() as session:
         count = await parse_service.parse_document(session, paystub_document.document_id)
+        await session.commit()
     # 1 earning + 1 net_pay per period × 2 periods = 4 rows
     assert count == 4
 
@@ -477,6 +484,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
 
     async with session_factory() as session:
         count = await parse_service.parse_document(session, statement_pdf_document.document_id)
+        await session.commit()
     assert count == 1
 
     prompt = extractor.await_args.args[0]
@@ -513,6 +521,7 @@ async def test_chart_of_accounts_names_survive_the_scrub(
 
     async with session_factory() as session:
         await parse_service.parse_document(session, statement_pdf_document.document_id)
+        await session.commit()
 
     prompt = extractor.await_args.args[0]
     assert "Checking" in prompt
@@ -531,6 +540,7 @@ async def test_parsing_a_document_learns_the_name_above_its_address(
 
     async with session_factory() as session:
         await parse_service.parse_document(session, statement_pdf_document.document_id)
+        await session.commit()
 
     async with session_factory() as session:
         learned = (await session.scalars(select(Term))).all()
@@ -546,6 +556,7 @@ async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, mon
 
     async with session_factory() as session:
         await parse_service.parse_document(session, paystub_document.document_id)
+        await session.commit()
 
     prompt = extractor.await_args.args[0]
     assert "123456789" not in prompt
@@ -563,9 +574,11 @@ async def test_account_keep_terms_returns_active_account_names(session_factory):
 async def test_reparse_replaces_prior_rows(session_factory, csv_document):
     async with session_factory() as session:
         await parse_service.parse_document(session, csv_document.document_id)
+        await session.commit()
 
     async with session_factory() as session:
         await parse_service.parse_document(session, csv_document.document_id)
+        await session.commit()
 
     async with session_factory() as session:
         rows = (await session.scalars(select(RawTransaction))).all()
@@ -577,6 +590,7 @@ async def test_duplicate_documents_flagged_on_second_pass(
 ):
     async with session_factory() as session:
         await parse_service.parse_document(session, csv_document.document_id)
+        await session.commit()
 
     # Upload the same CSV under a different document.
     key = f"{open_period.period_id}/bank-copy.csv"
@@ -597,6 +611,7 @@ async def test_duplicate_documents_flagged_on_second_pass(
 
     async with session_factory() as session:
         await parse_service.parse_document(session, dup.document_id)
+        await session.commit()
 
     async with session_factory() as session:
         dup_rows = (await session.scalars(
@@ -630,8 +645,11 @@ async def test_parse_refuses_unknown_doc_type(
         with pytest.raises(ParseError, match="unknown"):
             await parse_service.parse_document(session, doc.document_id)
 
+        # The service leaves marking the failure to its caller: rolled back,
+        # the document is untouched.
+        await session.rollback()
         refreshed = await session.get(Document, doc.document_id)
-        assert refreshed.parse_status == "failed"
+        assert refreshed.parse_status == "pending"
 
 
 # ── HTTP route tests ─────────────────────────────────────────────────────────
@@ -660,11 +678,25 @@ async def test_transactions_list_rows(
     assert any("DIRECT DEPOSIT" in d for d in descriptions)
 
 
+async def test_parse_route_marks_a_failed_parse(
+    client: AsyncClient, csv_document, open_period, store, session_factory
+):
+    store.files.clear()
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
+    )
+    assert response.status_code == 400
+    async with session_factory() as session:
+        doc = await session.get(Document, csv_document.document_id)
+    assert doc.parse_status == "failed"
+
+
 async def test_parse_route_blocked_for_closed_period(
     client: AsyncClient, csv_document, open_period, session_factory
 ):
     async with session_factory() as session:
         await period_service.close_period(session, open_period.period_id)
+        await session.commit()
     response = await client.post(
         f"/api/periods/{open_period.period_id}/documents/{csv_document.document_id}/parse"
     )
@@ -715,6 +747,7 @@ async def test_mortgage_statement_monthly_payment(
     )
     async with session_factory() as session:
         count = await parse_service.parse_document(session, mortgage_document.document_id)
+        await session.commit()
     assert count == 3
 
     async with session_factory() as session:
@@ -754,6 +787,7 @@ async def test_mortgage_escrow_disbursement(
     )
     async with session_factory() as session:
         count = await parse_service.parse_document(session, mortgage_document.document_id)
+        await session.commit()
     assert count == 5
 
     async with session_factory() as session:
@@ -784,6 +818,7 @@ async def test_mortgage_statement_omits_zero_components(
     )
     async with session_factory() as session:
         count = await parse_service.parse_document(session, mortgage_document.document_id)
+        await session.commit()
     assert count == 2
 
     async with session_factory() as session:
@@ -860,6 +895,7 @@ async def test_opening_balances_creates_balanced_journal_entry(
 ):
     async with session_factory() as session:
         line_count = await parse_service.parse_document(session, opening_balances_document.document_id)
+        await session.commit()
 
     # 3 input rows + 1 equity offset
     assert line_count == 4
@@ -944,6 +980,7 @@ async def test_opening_balances_skips_zero_rows(
 
     async with session_factory() as session:
         line_count = await parse_service.parse_document(session, doc.document_id)
+        await session.commit()
     # 2 non-zero + 1 offset
     assert line_count == 3
 
@@ -1006,8 +1043,11 @@ async def test_parse_fails_when_document_has_no_storage_key(session_factory, ope
     async with session_factory() as session:
         with pytest.raises(ParseError, match="gone.csv is missing"):
             await parse_service.parse_document(session, doc.document_id)
+        # The service leaves marking the failure to its caller: rolled back,
+        # the document is untouched.
+        await session.rollback()
         refreshed = await session.get(Document, doc.document_id)
-        assert refreshed.parse_status == "failed"
+        assert refreshed.parse_status == "pending"
 
 
 async def test_parse_fails_when_file_is_missing_from_store(
@@ -1018,5 +1058,8 @@ async def test_parse_fails_when_file_is_missing_from_store(
     async with session_factory() as session:
         with pytest.raises(ParseError, match="bank.csv is missing"):
             await parse_service.parse_document(session, csv_document.document_id)
+        # The service leaves marking the failure to its caller: rolled back,
+        # the document is untouched.
+        await session.rollback()
         refreshed = await session.get(Document, csv_document.document_id)
-        assert refreshed.parse_status == "failed"
+        assert refreshed.parse_status == "pending"

@@ -143,7 +143,7 @@ async def classify_period(
         txn.is_flagged = confidence < CONFIDENCE_FLAG_THRESHOLD
         updated += 1
 
-    await db.commit()
+    await db.flush()
     logger.info("Classified %d transactions in period %s", updated, period_id)
     return updated
 

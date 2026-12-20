@@ -69,7 +69,7 @@ async def add_manual_transactions(
         db.add(txn)
         created.append(txn)
 
-    await db.commit()
+    await db.flush()
     for txn in created:
         await db.refresh(txn)
     logger.info("Added %d manual transaction(s) for period %s", len(created), period_id)
@@ -91,7 +91,7 @@ async def set_status(
     if txn is None:
         return None
     txn.status = status
-    await db.commit()
+    await db.flush()
     await db.refresh(txn)
     return txn
 
@@ -102,7 +102,7 @@ async def reject_transaction(db: AsyncSession, period_id: uuid.UUID, txn_id: uui
     if txn is None:
         return False
     await db.delete(txn)
-    await db.commit()
+    await db.flush()
     logger.info("Rejected transaction %s in period %s", txn_id, period_id)
     return True
 
@@ -116,7 +116,7 @@ async def approve_all_staged(db: AsyncSession, period_id: uuid.UUID) -> int:
         )
         .values(status="approved")
     )
-    await db.commit()
+    await db.flush()
     updated = result.rowcount or 0
     logger.info("Approved all %d staged transactions for period %s", updated, period_id)
     return updated
@@ -131,7 +131,7 @@ async def unapprove_all(db: AsyncSession, period_id: uuid.UUID) -> int:
         )
         .values(status="staged")
     )
-    await db.commit()
+    await db.flush()
     updated = result.rowcount or 0
     logger.info("Unapproved all %d transactions for period %s", updated, period_id)
     return updated
@@ -147,7 +147,7 @@ async def _delete_by_status(db: AsyncSession, period_id: uuid.UUID, statuses: li
     ids = ids_result.all()
     if ids:
         await db.execute(delete(RawTransaction).where(RawTransaction.raw_txn_id.in_(ids)))
-        await db.commit()
+        await db.flush()
     return len(ids)
 
 
@@ -175,6 +175,6 @@ async def update_account(
         raise TransactionError(f"Unknown account {account_code}")
     txn.suggested_account_code = account_code
     txn.classifier_confidence = Decimal("1.000")
-    await db.commit()
+    await db.flush()
     await db.refresh(txn)
     return txn

@@ -51,6 +51,7 @@ async def session_factory(db_engine):
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -58,6 +59,7 @@ async def open_period(session_factory):
 async def journal_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 1)
+        await session.commit()
     return period
 
 
@@ -113,6 +115,7 @@ async def test_post_statement_outflow_debits_category(session_factory, open_peri
 
     async with session_factory() as session:
         count = await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 1
     async with session_factory() as session:
@@ -135,6 +138,7 @@ async def test_post_statement_inflow_debits_source(session_factory, open_period)
 
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         lines = (await session.scalars(select(JournalLine))).all()
@@ -152,6 +156,7 @@ async def test_post_cc_charge_credits_liability(session_factory, open_period):
 
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         lines = (await session.scalars(select(JournalLine))).all()
@@ -170,6 +175,7 @@ async def test_post_paystub_balanced_entry(session_factory, open_period):
 
     async with session_factory() as session:
         count = await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 1  # one entry for the whole paystub doc
 
@@ -220,6 +226,7 @@ async def test_post_mortgage_single_balanced_entry(session_factory, open_period)
 
     async with session_factory() as session:
         count = await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 1  # one entry for the whole mortgage statement
 
@@ -256,6 +263,7 @@ async def test_post_paystub_no_source_skipped(session_factory, open_period):
 
     async with session_factory() as session:
         count = await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
 
@@ -267,6 +275,7 @@ async def test_post_skips_staged_txns(session_factory, open_period):
 
     async with session_factory() as session:
         count = await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     assert count == 0
 
@@ -278,6 +287,7 @@ async def test_post_marks_txn_posted(session_factory, open_period):
 
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         updated = await session.get(RawTransaction, txn.raw_txn_id)
@@ -349,6 +359,7 @@ async def test_post_route_creates_entries(client, journal_period, session_factor
 async def test_post_route_blocked_on_closed_period(client, open_period, session_factory):
     async with session_factory() as session:
         await period_service.close_period(session, open_period.period_id)
+        await session.commit()
     response = await client.post(f"/api/periods/{open_period.period_id}/post")
     assert response.status_code == 400
     assert "closed" in response.json()["detail"].lower()
@@ -383,6 +394,7 @@ async def test_create_manual_entry_balanced(session_factory, open_period):
                 (520101, Decimal("0"), Decimal("100.00"), "contra"),
             ],
         )
+        await session.commit()
 
     assert entry.source_type == "adjusting"
     assert entry.is_adjusting is True
@@ -441,9 +453,11 @@ async def test_delete_manual_entry(session_factory, open_period):
                 (520101, Decimal("0"), Decimal("200.00"), None),
             ],
         )
+        await session.commit()
 
     async with session_factory() as session:
         await journal_service.delete_manual_entry(session, entry.entry_id, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         assert await session.get(JournalEntry, entry.entry_id) is None
@@ -459,6 +473,7 @@ async def test_delete_non_user_entry_raises(session_factory, open_period):
     await _make_txn(session_factory, doc, "GROCERIES", Decimal("-30.00"), 520101)
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
     async with session_factory() as session:
         entries = (await session.scalars(select(JournalEntry))).all()
         assert len(entries) == 1
@@ -523,6 +538,7 @@ async def test_delete_manual_entry_route(client, open_period, session_factory):
                 (520101, Decimal("0"), Decimal("75.00"), None),
             ],
         )
+        await session.commit()
 
     response = await client.delete(
         f"/api/periods/{open_period.period_id}/journal/entries/{entry.entry_id}"
@@ -543,9 +559,11 @@ async def test_unpost_document_resets_transactions(session_factory, open_period)
     await _make_txn(session_factory, doc, "GROCERY STORE", Decimal("-45.00"), 520101)
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         count = await journal_service.unpost_document(session, doc.document_id, open_period.period_id)
+        await session.commit()
 
     assert count == 1
     async with session_factory() as session:
@@ -562,9 +580,11 @@ async def test_unpost_document_deletes_entries_and_lines(session_factory, open_p
     await _make_txn(session_factory, doc, "GROCERY STORE", Decimal("-45.00"), 520101)
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         await journal_service.unpost_document(session, doc.document_id, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         entries = (await session.scalars(select(JournalEntry))).all()
@@ -580,6 +600,7 @@ async def test_unpost_document_noop_when_nothing_posted(session_factory, open_pe
 
     async with session_factory() as session:
         count = await journal_service.unpost_document(session, doc.document_id, open_period.period_id)
+        await session.commit()
 
     assert count == 0
 
@@ -592,9 +613,11 @@ async def test_unpost_document_only_affects_target_document(session_factory, ope
     await _make_txn(session_factory, doc_bank, "ATM WITHDRAWAL", Decimal("-20.00"), 520101)
     async with session_factory() as session:
         await journal_service.post_period(session, open_period.period_id)
+        await session.commit()
 
     async with session_factory() as session:
         count = await journal_service.unpost_document(session, doc_cc.document_id, open_period.period_id)
+        await session.commit()
 
     assert count == 1
     async with session_factory() as session:

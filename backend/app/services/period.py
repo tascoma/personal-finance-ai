@@ -34,7 +34,6 @@ from app.schemas.document import DocumentRead
 from app.schemas.period import PeriodRead
 from app.services import document as document_service
 from app.services import stated_balance as stated_balance_service
-from app.services.document import remove_files
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +56,7 @@ async def create_period(db: AsyncSession, year: int, month: int) -> Period:
         raise PeriodError(f"Period for {year}-{month:02d} already exists")
     period = Period(period_start=start, period_end=end, status="open")
     db.add(period)
-    await db.commit()
+    await db.flush()
     await db.refresh(period)
     logger.info("Created period %s (%s → %s)", period.period_id, start, end)
     return period
@@ -96,7 +95,7 @@ async def close_period(db: AsyncSession, period_id: uuid.UUID) -> Period:
         raise PeriodError("Period is already closed")
     period.status = "closed"
     period.closed_at = datetime.now(UTC).replace(tzinfo=None)
-    await db.commit()
+    await db.flush()
     await db.refresh(period)
     logger.info("Closed period %s", period.period_id)
     return period
@@ -110,13 +109,15 @@ async def reopen_period(db: AsyncSession, period_id: uuid.UUID) -> Period:
         raise PeriodError(f"Only closed periods can be reopened (current: {period.status})")
     period.status = "open"
     period.closed_at = None
-    await db.commit()
+    await db.flush()
     await db.refresh(period)
     logger.info("Reopened period %s", period.period_id)
     return period
 
 
-async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
+async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> list[str]:
+    """Delete the period and all its children. Returns the storage keys of its
+    documents: the caller removes the files after committing."""
     period = await db.get(Period, period_id)
     if period is None:
         raise PeriodError("Period not found")
@@ -137,9 +138,9 @@ async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
     await db.execute(delete(StatedBalance).where(StatedBalance.period_id == period_id))
     await db.execute(delete(Reconciliation).where(Reconciliation.period_id == period_id))
     await db.delete(period)
-    await db.commit()
-    await remove_files(storage_keys)
+    await db.flush()
     logger.info("Deleted period %s", period_id)
+    return storage_keys
 
 
 async def get_period_detail(db: AsyncSession, period: Period) -> PeriodDetailResponse:

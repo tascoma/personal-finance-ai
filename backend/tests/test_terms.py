@@ -69,7 +69,9 @@ async def test_learn_saves_detected_values_once(session_factory):
     detected = {PrivateTerm("JANE Q DOE", "name"), PrivateTerm("1234567", "number")}
     async with session_factory() as session:
         await term_service.learn(session, detected, keep_terms=["Checking"])
+        await session.commit()
         await term_service.learn(session, detected, keep_terms=["Checking"])
+        await session.commit()
         await session.commit()
         rows = (await session.scalars(select(Term))).all()
     assert sorted((t.term, t.kind, t.source) for t in rows) == [
@@ -88,10 +90,12 @@ async def test_learn_skips_account_names_cards_and_short_values(session_factory)
     async with session_factory() as session:
         await term_service.learn(session, detected, keep_terms=["Bank OZK Checking"])
         await session.commit()
+        await session.commit()
         assert (await session.scalars(select(Term))).all() == []
 
 
 async def test_learned_terms_are_never_logged(session_factory, caplog):
     async with session_factory() as session:
         await term_service.learn(session, {PrivateTerm("JANE Q DOE", "name")}, keep_terms=[])
+        await session.commit()
     assert "JANE" not in caplog.text

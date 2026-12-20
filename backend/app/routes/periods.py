@@ -14,6 +14,7 @@ from app.schemas.api_responses import (
     StatedBalanceItem,
 )
 from app.schemas.period import PeriodCreate, PeriodRead
+from app.services import document as document_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
 from app.services import stated_balance as stated_balance_service
@@ -42,6 +43,7 @@ async def create_period(
         period = await period_service.create_period(db, year=body.year, month=body.month)
     except period_service.PeriodError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     logger.info("Created period %s", period.period_id)
     return PeriodRead.model_validate(period)
 
@@ -64,6 +66,7 @@ async def close_period(
         period = await period_service.close_period(db, period_id)
     except period_service.PeriodError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return PeriodRead.model_validate(period)
 
 
@@ -76,6 +79,7 @@ async def reopen_period(
         period = await period_service.reopen_period(db, period_id)
     except period_service.PeriodError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     logger.info("Reopened period %s", period_id)
     return PeriodRead.model_validate(period)
 
@@ -86,9 +90,11 @@ async def delete_period(
     period_id: uuid.UUID,
 ) -> OperationResult:
     try:
-        await period_service.delete_period(db, period_id)
+        storage_keys = await period_service.delete_period(db, period_id)
     except period_service.PeriodError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    await document_service.remove_files(storage_keys)
     logger.info("Deleted period %s", period_id)
     return OperationResult(ok=True)
 
@@ -121,4 +127,5 @@ async def upsert_balances(
         await period_service.upsert_balances(db, period_id, body)
     except (period_service.PeriodError, stated_balance_service.BalanceError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
     return OperationResult(ok=True)

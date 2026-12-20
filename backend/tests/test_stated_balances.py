@@ -65,6 +65,7 @@ async def session_factory(db_engine):
 async def open_period(session_factory):
     async with session_factory() as session:
         period = await period_service.create_period(session, 2026, 4)
+        await session.commit()
     return period
 
 
@@ -89,6 +90,7 @@ async def test_upsert_creates_balance(session_factory, open_period):
             account_code=100101,
             stated_balance=Decimal("1234.56"),
         )
+        await session.commit()
     assert balance.stated_balance == Decimal("1234.56")
 
     async with session_factory() as session:
@@ -104,12 +106,14 @@ async def test_upsert_updates_existing_balance(session_factory, open_period):
             account_code=100101,
             stated_balance=Decimal("100.00"),
         )
+        await session.commit()
         await stated_balance_service.upsert_balance(
             session,
             period_id=open_period.period_id,
             account_code=100101,
             stated_balance=Decimal("250.00"),
         )
+        await session.commit()
 
     async with session_factory() as session:
         rows = (await session.scalars(select(StatedBalance))).all()
@@ -122,6 +126,7 @@ async def test_post_balances_blocked_on_closed_period(
 ):
     async with session_factory() as session:
         await period_service.close_period(session, open_period.period_id)
+        await session.commit()
 
     response = await client.post(
         f"/api/periods/{open_period.period_id}/balances",

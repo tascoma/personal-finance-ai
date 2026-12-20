@@ -28,6 +28,7 @@ async def create_account(
         account = await account_service.create_account(db, body)
     except account_service.AccountExistsError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await db.commit()
     return AccountRead.model_validate(account)
 
 
@@ -41,6 +42,7 @@ async def update_account(
         account = await account_service.update_account(db, account_code, body)
     except account_service.AccountHasOpenActivityError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await db.commit()
     if account is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
     return AccountRead.model_validate(account)
