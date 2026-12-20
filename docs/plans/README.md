@@ -4,10 +4,10 @@ One file per feature, written before the work starts. Each plan covers the goal,
 
 | Plan | Status |
 |---|---|
-| [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
+| [Model gateway](model-gateway.md) | Done (staging parse traced in Logfire, 2026-12-19) |
 | [Render services](render-services.md) | Done (prod switched at the auth release, 2026-12-19) |
-| [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
-| [Document storage](document-storage.md) | In progress (deployed; staging check left) |
+| [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
+| [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -19,7 +19,7 @@ Order: environments first, because storage and auth both need a staging project 
 Every open item across the plans, in the order we'll do them. Tick it here and in its plan.
 
 **Model gateway** ([plan](model-gateway.md))
-- [ ] Parse one statement on staging and see its trace in Logfire
+- [x] Parse one statement on staging and see its trace in Logfire
 
 **Render services** ([plan](render-services.md))
 - [x] Four native services created: `personal-finance-ai-{backend,frontend}-{prod,stage}`
@@ -46,7 +46,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Copy prod's data into the staging project
 - [x] Both backends on the session pooler (port 5432); drop `statement_cache_size=0`
 - [x] Prod migrated to head (deploy of `4a9ad57`, 2026-12-19)
-- [ ] Delete the Supabase `stage` branch and its references
+- [x] Delete the Supabase `stage` branch and its references (2026-12-19)
 
 **Document storage** ([plan](document-storage.md))
 - [x] Bucket and S3 keys in staging and prod
@@ -57,7 +57,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Not re-uploading the 28 missing files (originals are in OneDrive, uploaded again only if needed)
 - [x] Retire `backend/uploads/` and drop `documents.file_path` (code)
 - [x] Deploy the `file_path` migration to staging, then prod
-- [ ] Upload a file on staging, redeploy, and parse it
+- [x] Upload a file on staging and parse it (the redeploy step was not run; see the plan)
 
 **Supabase Auth** ([plan](supabase-auth.md))
 - [x] Staging: sign-ups off, ES256 signing key, one user

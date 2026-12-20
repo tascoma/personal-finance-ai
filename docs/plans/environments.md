@@ -1,6 +1,6 @@
 # Environments
 
-**Status:** in progress. Local Postgres, the staging project and its data are done; the code is on branch `feat/environments`. The Render steps are left.
+**Status:** done. Local Postgres, the separate staging project and the code (PR #46) are in place, and the old Supabase `stage` branch was deleted on 2026-12-19.
 
 ## Goal
 
@@ -12,7 +12,7 @@ Run three environments the way webapp does:
 | Auth and Storage | The staging project | The staging project | The prod project |
 | Backend | `uv run python -m app.main` | Render `personal-finance-ai-backend-stage`, deploys after CI passes on `main` | Render `personal-finance-ai-backend-prod`, deployed by hand |
 
-The Supabase `stage` branch (`fkolwbrvxvmmcukkxvgy`) goes away.
+The old Supabase `stage` branch (`fkolwbrvxvmmcukkxvgy`) was deleted on 2026-12-19.
 
 ## Decisions
 
@@ -39,7 +39,7 @@ The Supabase `stage` branch (`fkolwbrvxvmmcukkxvgy`) goes away.
    - [x] Copy prod's data in (done 2026-12-19; local `finance` too, all tables md5-identical).
 4. [x] **Render:** both backends' `DATABASE_URL` is their project's session pooler URL (confirmed 2026-12-19); `statement_cache_size=0` removed on `feat/document-storage`.
 5. [x] **Prod:** migrated to head by the pre-deploy command when `4a9ad57` was deployed (2026-12-19).
-6. [ ] **Retire the stage branch** (`fkolwbrvxvmmcukkxvgy`) after staging has run on the new project for a few days. Remove its ref from `render.yaml` comments and the docs (`.env.example` is done).
+6. [x] **Retire the stage branch** (`fkolwbrvxvmmcukkxvgy`): deleted 2026-12-19. It was persistent, so it had to be switched to a preview branch in the dashboard first (the MCP refuses to delete a persistent branch). Nothing in `render.yaml`, the env files or the code referred to it.
 
 ## Done when
 

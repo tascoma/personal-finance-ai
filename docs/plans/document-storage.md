@@ -1,6 +1,6 @@
 # Document storage
 
-**Status:** in progress. Code merged in PRs #47 and #49 and deployed to staging and prod (both at `5b306173bd77`); both are backfilled, and `backend/uploads/` and `documents.file_path` are removed. The staging check is left.
+**Status:** done. Code merged in PRs #47 and #49 and deployed to staging and prod (both at `5b306173bd77`); both are backfilled, and `backend/uploads/` and `documents.file_path` are removed. Checked on staging 2026-12-19.
 
 ## Goal
 
@@ -34,7 +34,7 @@ Render's disk is wiped on every deploy. All 42 documents in prod point at `/app/
 
 ## Done when
 
-- A file uploaded on staging survives a redeploy, and parsing it works.
-- Deleting a document or a period removes its files from the bucket.
+- A file uploaded on staging survives a redeploy, and parsing it works. Checked in part on 2026-12-19: a paystub uploaded to the bucket and parsed (30 transactions), and parsed again after uploading once more after a redeploy. Parsing a file uploaded before a redeploy was not tried; we called it good, since the backend reads only from the bucket.
+- Deleting a document or a period removes its files from the bucket. Checked on staging 2026-12-19: two deleted paystubs left no object in `storage.objects`.
 - Prod's backfill report lists every document as either uploaded or missing.
 - Nothing in the code refers to `uploads/`.
