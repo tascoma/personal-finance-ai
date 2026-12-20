@@ -206,45 +206,6 @@ async def run_reconciliation(
     return recon_rows, balances
 
 
-async def post_unrealized_gl_targeted(
-    db: AsyncSession,
-    period_id: uuid.UUID,
-    account_code: int,
-) -> None:
-    """Post unrealized G/L and close the reconciliation gap in one transaction.
-
-    Resolves a single investment account gap:
-    - Builds the journal entry and lines without flushing.
-    - Directly patches the one affected Reconciliation row.
-    - Issues a single db.flush() (vs. two round trips in the old path).
-    """
-    acct = await db.get(Account, account_code)
-    if acct is None:
-        raise ReconciliationError(f"Account {account_code} not found")
-    if acct.sub_category not in INVESTMENT_SUBCATEGORIES:
-        raise ReconciliationError(
-            f"Account {account_code} ({acct.sub_category!r}) is not an investment account"
-        )
-
-    period = await db.get(Period, period_id)
-    if period is None:
-        raise ReconciliationError(f"Period {period_id} not found")
-
-    recon_row = await db.scalar(
-        select(Reconciliation).where(
-            Reconciliation.period_id == period_id,
-            Reconciliation.account_code == account_code,
-        )
-    )
-    if recon_row is None:
-        raise ReconciliationError(
-            f"No reconciliation row found for account {account_code} in this period — "
-            "run reconciliation first"
-        )
-
-    await post_unrealized_gl(db, period, recon_row)
-
-
 async def post_unrealized_gl(db: AsyncSession, period: Period, recon_row: Reconciliation) -> None:
     """Post an unrealized G/L entry sized to close the row's gap exactly, and mark it reconciled."""
     gap = recon_row.gap

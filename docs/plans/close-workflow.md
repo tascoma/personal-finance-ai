@@ -1,6 +1,6 @@
 # Close workflow
 
-**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20). Steps 4a–5c are written as a chain of open PRs, each based on the one before, none merged yet (merges on hold, 2026-12-20):
+**Status:** in progress. Steps 0–3 done (#61–#67, 2026-12-20). Steps 4a–6 are written as a chain of open PRs, each based on the one before, none merged yet (merges on hold, 2026-12-20):
 
 | Step | PR | Branch | Base |
 |---|---|---|---|
@@ -10,8 +10,9 @@
 | 5a. History match | #71 | `feat/history-match` | #70 |
 | 5b. Classifier history tool and skill | #72 | `feat/classifier-history` | #71 |
 | 5c. Statement balances, automatic analysis | #73 | `feat/statement-balances` | #72 (migration `bac4841f9b88`) |
+| 6. One close interface | #74 | `feat/one-close-interface` | #73 |
 
-Merge order: #68 and #69, check 4a on staging and record the Logfire ingest baseline; then for each PR above, retarget the next one to `main` *before* merging it with `--delete-branch` (or GitHub closes the child), merge, and check it on staging as its step's "Still to do" says. Step 6 starts from `feat/statement-balances` or from `main` once the chain is in. Checked against `main` at `51675bf` and prod data on 2026-12-20.
+Merge order: #68 and #69, check 4a on staging and record the Logfire ingest baseline; then for each PR above, retarget the next one to `main` *before* merging it with `--delete-branch` (or GitHub closes the child), merge, and check it on staging as its step's "Still to do" says. Step 7 starts once the chain is in `main` and checked on staging. Checked against `main` at `51675bf` and prod data on 2026-12-20.
 
 ## Goal
 
@@ -250,7 +251,14 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **Still to do:** on a staging month, count the balances that arrive filled in (target about 6 of 17–19) and check the bank balances match what you'd type.
 
    Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
-6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic.
+6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic. Written on `feat/one-close-interface`, stacked on 5c, with these choices:
+   - **Six wizard steps, one per backend step** (`utils/closeSteps.ts`), in `CloseState.steps` order. A step can be opened when it's done or the month has reached it; later steps are disabled. The open step's `blocked_reason` shows above it.
+   - **After a step's call the wizard goes where the new `CloseState` says.** Post, Save balances, Reconcile and Close month each make one call and open `current_step`; Documents and Review have a Continue button, enabled once the backend says the step is done.
+   - **Panels live in `components/close/`:** `DocumentsPanel` (upload, parse, source account, reparse, unpost, delete, manual transactions; also on the Period page), `ReviewPanel` (the Journal page's To review and Approved tabs), `JournalEntriesPanel` (the Post step: entries and the manual entry form), `ReconcilePanel` (the Reconcile page without its closing and close cards; an Adjusting entry button opens the manual entry form). Every edit refetches the period's queries (`useRefreshPeriod`), so the close state follows.
+   - **Saving balances sends only filled-in values.** Before, an empty field was saved as 0, which could mark the step done with a wrong balance.
+   - **`/periods/{id}/journal` and `/reconcile` redirect to the wizard.** The Period page is a summary: counts, documents, Reopen and the danger zone.
+   - **Removed endpoints:** `POST /periods/{id}/balances`, `/post`, `/reconcile`, `/reconcile/post-unrealized`, `/post-closing`, `/post-equity-rollup` (and `post_unrealized_gl_targeted`). `GET /reconcile` and `/reconcile/analyze` stay. iOS used none of them.
+   - **Still to do:** close a month in the browser on staging (step 7).
 7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
 
 ## How we'll know it works
@@ -275,5 +283,5 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [ ] 5a. History match in code (#71, stacked on #70; staging check to do)
 - [ ] 5b. Classifier with history tools and skill (#72, stacked on #71; staging check to do)
 - [ ] 5c. Statement balances, `account_documents`, automatic analysis (#73, stacked on #72; staging check to do)
-- [ ] 6. One close interface
+- [ ] 6. One close interface (#74, stacked on #73; browser check on staging to do)
 - [ ] 7. Docs, staging, prod

@@ -9,7 +9,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
-| [Close workflow](close-workflow.md) | In progress (steps 0–3 done; 4a–5c in PRs #69–#73, stacked, not merged; see the plan's status) |
+| [Close workflow](close-workflow.md) | In progress (steps 0–3 done; 4a–6 in PRs #69–#74, stacked, not merged; see the plan's status) |
 | [Agent evals](agent-evals.md) | Backlog |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -95,7 +95,7 @@ Not scheduled.
 - [ ] 5a. History match in code (#71)
 - [ ] 5b. Classifier with history tools and skill (#72)
 - [ ] 5c. Statement balances, `account_documents`, automatic analysis (#73)
-- [ ] 6. One close interface
+- [ ] 6. One close interface (#74)
 - [ ] 7. Docs, staging, prod
 
 **Agent evals** ([plan](agent-evals.md)), after close 0a

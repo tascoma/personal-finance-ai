@@ -330,7 +330,3 @@ class SourceAccountRequest(BaseModel):
 
 class AccountCodeRequest(BaseModel):
     account_code: int
-
-
-class UnrealizedGlRequest(BaseModel):
-    account_code: int

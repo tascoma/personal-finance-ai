@@ -291,16 +291,12 @@ async def test_closed_period_refuses_edits(client: AsyncClient, session_factory)
 
     any_id = "00000000-0000-0000-0000-000000000000"
     edits = [
-        ("post", f"/api/periods/{pid}/post"),
         ("post", f"/api/periods/{pid}/classify"),
         ("post", f"/api/periods/{pid}/close/ingest"),
         ("post", f"/api/periods/{pid}/close/post"),
         ("post", f"/api/periods/{pid}/close/balances"),
         ("post", f"/api/periods/{pid}/close/reconcile"),
         ("post", f"/api/periods/{pid}/close/finish"),
-        ("post", f"/api/periods/{pid}/reconcile"),
-        ("post", f"/api/periods/{pid}/reconcile/post-closing"),
-        ("post", f"/api/periods/{pid}/reconcile/post-equity-rollup"),
         ("post", f"/api/periods/{pid}/transactions/approve-all-staged"),
         ("post", f"/api/periods/{pid}/transactions/clear-all"),
         ("post", f"/api/periods/{pid}/transactions/{any_id}/approve"),

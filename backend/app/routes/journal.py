@@ -48,21 +48,6 @@ async def classify_transactions(
     return CountResult(count=count)
 
 
-@router.post("/post")
-async def post_transactions(
-    db: DbSession,
-    period_id: uuid.UUID,
-    period: OpenPeriod,
-) -> CountResult:
-    try:
-        count = await journal_service.post_period(db, period.period_id)
-    except journal_service.JournalError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await db.commit()
-    logger.info("Posted %d transactions for period %s", count, period_id)
-    return CountResult(count=count)
-
-
 @router.post("/journal/entries", status_code=status.HTTP_201_CREATED)
 async def create_manual_journal_entry(
     db: DbSession,

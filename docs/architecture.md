@@ -219,8 +219,8 @@ keeps the original text; only the prompt is scrubbed.
 React 18 + TypeScript + Vite. `src/api/` holds one typed client module per
 resource (mirroring the backend routers), `src/pages/` holds page-level
 components (`DashboardPage`, `PeriodsListPage`/`PeriodDetailPage`,
-`CloseWizardPage`, `LedgerPage`, `JournalPage`, `ReconcilePage`,
-`StatementsPage`, `TransactionsPage`, `AccountsPage`), with `components/`,
+`CloseWizardPage`, `LedgerPage`, `StatementsPage`, `AccountsPage`). The close
+wizard's step panels live in `components/close/`. `components/`,
 `contexts/`, `hooks/`, and `utils/` shared across pages. Built output
 (`frontend/dist`) is served directly by FastAPI in production — there is no
 separate frontend host.

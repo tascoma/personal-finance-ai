@@ -887,6 +887,8 @@ select.inp { cursor: pointer; appearance: none; padding-right: 32px;
 }
 .wizard-step:hover { background: var(--bg-hover); }
 .wizard-step.active { background: var(--accent-tint); }
+.wizard-step.disabled { opacity: 0.45; cursor: not-allowed; }
+.wizard-step.disabled:hover { background: none; }
 .wizard-step-num {
   width: 24px; height: 24px;
   border-radius: 50%;
