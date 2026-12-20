@@ -30,7 +30,11 @@ Where a month really is lives in the data already: pending documents, staged / a
 - The `review_queue` table is never written by the app, only deleted from in five places (and seeded in two tests). It's empty on prod. Reconciliation status `adjusted` is never set (only `StatusBadge` knows it). `parse.parse_period` and `period.parse_all_documents` serve only the uncalled route. `parse.suggest_for_statement_txn` is a stub that always returns nothing.
 - `*_checked` wrappers (`journal.post_period_checked`, `delete_entry_checked`) exist only to add a status guard.
 
-**Wasted work.** Ingest downloads every file from storage and decodes it twice: once for the router's peek (`orchestrate._build_digest`), again to parse it (`parse._extract_transactions`).
+**Wasted work in the document lifecycle.** Upload → router preview → extraction → classify → reconciliation analysis does the same work more than once:
+- Every file is downloaded from storage **and decoded** (pdfplumber, CSV/XLSX rows) twice: for the router's preview (`orchestrate._build_digest`) and again to parse it (`parse._extract_transactions`). The second pass exists only because the router was added on top of a `parse_document` written to stand alone.
+- The chart of accounts is loaded separately for the router, for every PDF's keep terms (`parse.account_keep_terms`) and for the classifier. `suggest_for_paystub_line` queries the mapped accounts again for every paystub line (about 30 queries per paystub).
+- Five places each do their own "scrub before the LLM" (`_pdf_text_for_llm`, `_build_digest`, `_build_schema_prompt`, `_format_txn_inputs`, `account_activity._scrub_for_account`), each checking `scrub_before_llm` and choosing its own options.
+- Model calls run one after another: each document's extraction, then each classifier batch of 25.
 
 **What prod looks like** (2026-12-20): 12 periods, all `closed`; 180 reconciliation rows, all `reconciled`; 191 stated balances (about 16 a month, all typed). Bank and card statements are all CSV or XLSX exports (21 CSV, 1 XLSX); the PDFs are 11 paystubs and 8 mortgage statements. The PDF statement extractor hasn't been used on prod.
 
@@ -99,7 +103,8 @@ backend/app/workflows/
 - **Services flush, callers commit.** The `db.commit()` calls in services go; routes and the workflow commit. This is what makes a step atomic. Two cases to handle:
   - **A failed parse.** `parse_document` commits `failed` itself today. Instead it raises, and `close.ingest` rolls back, marks the document `failed` and commits.
   - **Background tasks.** `apns.notify_user_background` opens its own session, so it keeps its commit. It's the only one.
-- **Read each file once.** Ingest reads the bytes once; the digest and the parser both take them. `parse.parse_document` takes the bytes instead of reading storage itself.
+- **Read and decode each file once.** Ingest downloads each pending document once and decodes it once (PDF to text, CSV/XLSX to rows), holding the decoded content until that document is parsed. The router's preview is a slice of it; `parse.parse_document` takes the decoded content instead of fetching the file. Reparsing one document is a single download. Memory is a month's worth of decoded text, bounded by `max_upload_size_mb`.
+- **Load the chart of accounts once per run.** Ingest loads it once and passes it on: keep terms for every scrub, choices for the router, paystub mappings (compiled once, not queried per line), the classifier's table. `parse.account_keep_terms` goes.
 - **One parse-then-classify.** `close.ingest` is the only place it happens. `ingest(document_id=…)` reparses one document with its current type and source account (which you may have corrected), skipping the router. `document.parse_and_classify` goes.
 - **Guards in one place.** An `OpenPeriod` dependency next to `ExistingPeriod` (`dependencies/period.py`) returns 400 for a closed period on edit routes; the workflow checks the same. The `*_checked` wrappers and per-service status checks go.
 - **Dead code removed:** `review_queue` (model, table, deletes, the two test fixtures), reconciliation status `adjusted` (constraint and `StatusBadge`), `/periods/{id}/parse`, `parse_period`, `parse_all_documents`, `parseAllDocuments`, `/orchestrate-parse` (non-streaming) and its wrapper, `/step-back`, `/status`.
@@ -127,6 +132,24 @@ What makes the close slow today, and the change for each:
 
 Where agent runs live: services run agents other code also uses (classifier, extractors, reconciliation analysis). The router runs only in ingest, so its prompt building and run move into `workflows/close.py` with the rest of the orchestrate code. `docs/agents.md` is updated to say so.
 
+### Efficiency: one pass through each document
+
+The lifecycle after the changes above, per ingest run:
+
+1. Load the chart of accounts and private terms once.
+2. Per pending document: one download, one decode.
+3. One router call over the previews.
+4. Per document: extract (model only for PDFs and unrecognized CSV headers), save rows. Model calls run concurrently; database writes stay sequential on the one session.
+5. History match in code, then one classifier pass, batches concurrent.
+
+What goes:
+- The second download and decode of every file.
+- Repeated account queries (per PDF, per paystub line, per service).
+- Five separate scrub wrappers: one `scrub.for_llm(text, kind, keep_terms, redact_terms)` is the only way text reaches a model, with `kind` choosing the options each boundary needs today (`document`, `table_sample`, `description`). The coverage check runs this same function, so what it checks is what ships.
+- The `SCRUB_BEFORE_LLM` switch, which can send everything out raw. Nothing needs it off.
+
+Concurrency is limited to the model calls, which hold no session: gather the extractions (and classifier batches), then write results in order. A semaphore caps calls at a few at a time so the gateway isn't flooded. Measured in Logfire before and after: ingest wall time for a month, model call count, storage reads.
+
 ### Routes
 `routes/close.py` under `/periods/{period_id}/close`:
 - `GET ""` → `CloseState`
@@ -145,19 +168,19 @@ Review edits (account, approve, reject, manual entries), reopen, unpost, targete
 - The report services (`dashboard.py`, `statements.py`) load journal lines into Python. It's fine at one user's scale and easier to read than SQL.
 - The extractors' prompts, the router agent, the scrubber and transaction statuses (staged / approved / rejected / posted).
 - `AGENT_MODEL` (Haiku for every agent). Revisit only if 5b doesn't cut review.
-- Parsing documents one after another. They share one database session; running them in parallel isn't worth the extra sessions yet.
+- Database work stays sequential on one session per request. Only model calls run concurrently (see Efficiency).
 
 ## Steps
 
 Each step is one PR (0 is two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
 
 0. **Scrubbing.** Two PRs, detection first:
-   - a. **Detection.** `scripts/check_scrub.py`; the labelled-name and name-above-address rules, and any rule the coverage check calls for. Tests: each rule has cases it must catch and look-alikes it must leave (merchants, account names, payroll labels, amounts). Ships when the coverage check is clean. It closes most of the prod gap without any configuration.
+   - a. **Detection.** `scrub.for_llm` replacing the five wrappers, and `SCRUB_BEFORE_LLM` removed; `scripts/check_scrub.py` (calling `scrub.for_llm`); the labelled-name and name-above-address rules, and any rule the coverage check calls for. Tests: each rule has cases it must catch and look-alikes it must leave (merchants, account names, payroll labels, amounts). Ships when the coverage check is clean. It closes most of the prod gap without any configuration.
    - b. **Private terms.** Migration, `services/pii_term.py`, `routes/pii_terms.py`, the scrubber taking `redact_terms`, learning from `ScrubReport.detected`, the Accounts page list, removing the env var. Tests: name and number terms are redacted at every LLM boundary (extractors, router digest, classifier, reconciliation tools), numbers keeping their last 4; a card number is refused; a detected value is saved once, never when it's an account name, and never appears in a log line. Then parse one document on staging and prod and check `identity=N` in the logs.
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
-4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read files once. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
+4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
 5. **Agents, tools and skills.** Each measured on staging before the next:
    - a. History match in code, replacing the stub (no agent change).
    - b. Classifier with the `history` toolset and the `classify-transaction` skill.
@@ -172,7 +195,7 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 - **Smoother:** a month closes on staging with one call per step and no `/status` calls in the network tab. Reloading on any step lands on that step.
 - **Atomic:** forcing an error between closing entries and the rollup leaves the period `open` with no closing entries.
 - **Simpler:** `services/` has one `db.commit()` (the APNs background task), no status checks other than "closed" and one parse path. Backend and frontend line counts both go down.
-- **Faster:** ingest makes one storage read per document (visible in Logfire).
+- **Faster:** in Logfire, ingest makes one storage read and one decode per document, a fixed number of account queries per run (not per line), and its wall time for a month drops against a run recorded before step 4.
 - **Less work:** on a staging month copied from prod, before and after step 5, count the transactions you change by hand after ingest and the balances you type. Most repeat merchants should arrive classified; the mortgage balance should be filled in.
 - Tests green at every step: pytest, ruff, alembic check, vitest, oxlint, tsc.
 
