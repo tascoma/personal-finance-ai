@@ -21,11 +21,11 @@ from app.agents.mortgage import ExtractedMortgage, mortgage_agent
 from app.agents.paystub import ExtractedPaystub, ExtractedPaystubs, PaystubLine, paystub_agent
 from app.agents.schema_mapper import schema_mapper_agent
 from app.agents.statement import ExtractedStatement, ExtractedTxn, statement_agent
-from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
+from app.models.term import Term
 from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services.file_readers import (
@@ -462,9 +462,11 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
     session_factory, statement_pdf_document, monkeypatch
 ):
     """The full-raw-text path: whatever pdfplumber returns becomes the prompt."""
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
+    async with session_factory() as session:
+        session.add(Term(term="Jane Doe", kind="name", source="user"))
+        await session.commit()
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT + "ANTHONY SCOMA\n"
+        parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT + "JANE DOE\n"
     )
     extractor = AsyncMock(return_value=ExtractedStatement(
         transactions=[
@@ -483,7 +485,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
     assert "555-123-4567" not in prompt
     assert "1234 N MAIN ST" not in prompt
     assert "SPRINGFIELD, IL" not in prompt
-    assert "ANTHONY SCOMA" not in prompt
+    assert "JANE DOE" not in prompt
     # The signals the pipeline depends on do.
     assert "[ACCT ••7890]" in prompt
     assert "Checking" in prompt
@@ -515,6 +517,24 @@ async def test_chart_of_accounts_names_survive_the_scrub(
     prompt = extractor.await_args.args[0]
     assert "Checking" in prompt
     assert "1234567890" not in prompt
+
+
+async def test_parsing_a_document_learns_the_name_above_its_address(
+    session_factory, statement_pdf_document, monkeypatch
+):
+    monkeypatch.setattr(
+        parse_service,
+        "extract_pdf_text",
+        lambda data, name: "JANE Q DOE\n1234 N MAIN ST\nSPRINGFIELD, IL 62704\n" + RAW_STATEMENT_TEXT,
+    )
+    stub_agent(monkeypatch, statement_agent, AsyncMock(return_value=ExtractedStatement(transactions=[])))
+
+    async with session_factory() as session:
+        await parse_service.parse_document(session, statement_pdf_document.document_id)
+
+    async with session_factory() as session:
+        learned = (await session.scalars(select(Term))).all()
+    assert [(t.term, t.kind, t.source) for t in learned] == [("JANE Q DOE", "name", "detected")]
 
 
 async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, monkeypatch):

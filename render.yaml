@@ -35,10 +35,6 @@ projects:
                 sync: false
               - key: LOGFIRE_TOKEN # leave blank to turn tracing off
                 sync: false
-              # Literal names/addresses redacted from every LLM prompt. Regex rules in
-              # app.services.scrub handle account numbers, PANs, SSNs, and addresses.
-              - key: PII_IDENTITY_TERMS
-                sync: false
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
                 sync: false
@@ -123,8 +119,6 @@ projects:
               - key: PYDANTIC_AI_GATEWAY_API_KEY
                 sync: false
               - key: LOGFIRE_TOKEN # leave blank to turn tracing off
-                sync: false
-              - key: PII_IDENTITY_TERMS
                 sync: false
               # The Supabase project: its signing keys check sign-ins.
               - key: SUPABASE_URL
