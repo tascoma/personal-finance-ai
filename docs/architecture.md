@@ -37,12 +37,17 @@ origin; the iOS app calls the backend URL directly.
 Layering is strict and one-directional: **routes → services → models / agents**.
 
 - `routes/` — one `APIRouter` per resource (`accounts`, `auth`, `dashboard`,
-  `documents`, `journal`, `ledger`, `periods`, `reconciliation`, `search`,
+  `close`, `documents`, `journal`, `ledger`, `periods`, `reconciliation`, `search`,
   `statements`, `transactions`). Routes only translate HTTP ↔ Pydantic schemas
   and map `AuthError`/`AgentError` to status codes — no business logic.
 - `services/` — the actual business logic (`journal.py`, `period.py`,
-  `reconciliation.py`, `classify.py`, `orchestrate.py`, `parse.py`, `apns.py`,
+  `reconciliation.py`, `classify.py`, `parse.py`, `apns.py`,
   etc.), operating on SQLAlchemy models via an injected `AsyncSession`.
+- `workflows/` — one file per multi-step workflow. `close.py` takes a month
+  from uploaded documents to closed: `get_state` works out the current step
+  and what's blocking it from the data, and one function per step (ingest,
+  post, balances, reconcile, finish) owns its guards and commit. Routes in
+  `routes/close.py` under `/periods/{id}/close`.
 - `models/` — SQLAlchemy 2.0 ORM classes: `Account`, `Period`, `Document`,
   `RawTransaction`, `JournalEntry`/`JournalLine`, `StatedBalance`,
   `Reconciliation`, `ReviewQueue`, `DeviceToken`.
@@ -142,12 +147,12 @@ through Pydantic AI Gateway, and importing an agent never needs a key. The
 model is built once at startup (`load_default_models()`). Agent runs are
 traced to Logfire when `LOGFIRE_TOKEN` is set, without prompt or reply
 content (`app/core/tracing.py`).
-Services whose routes report agent failures (classify, orchestrate,
+Services whose routes report agent failures (classify, the close workflow,
 reconciliation) wrap them as `AgentError`, so route handlers catch that one
 narrow type instead of bare `Exception` — internal exception text never
 reaches clients (mapped to a generic 502).
 
-Flow, orchestrated by `services/orchestrate.py`:
+Flow, run by `close.ingest` in `workflows/close.py`:
 
 1. **`router`** — given a batch of pending documents (filename,
    extension, short content peek) and the chart of accounts, resolves each
