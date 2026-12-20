@@ -42,6 +42,7 @@ from app.models.document import Document
 from app.schemas.orchestrate import OrchestrationResult
 from app.services import classify as classify_service
 from app.services import parse as parse_service
+from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
     extract_csv_rows,
@@ -56,24 +57,25 @@ PDF_PEEK_CHARS = 2500
 TABULAR_PEEK_ROWS = 15
 
 
-def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> DocumentDigest:
-    """Read a small content peek from disk for the orchestrator's routing decision.
+async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> DocumentDigest:
+    """Read a small content peek from storage for the orchestrator's routing decision.
 
     The peek is the highest-PII payload in the pipeline — the top of a statement
     is exactly where the account holder's name, mailing address, and full account
     number sit — so it is redacted before it leaves. `keep_terms` protects the
     institution and product names the orchestrator matches on.
     """
-    path = Path(document.file_path)
-    extension = path.suffix.lower()
+    name = document.file_name
+    extension = Path(name).suffix.lower()
     peek = ""
     read_failed = False
     try:
+        data = await read_file(document) if extension in (".pdf", ".csv", ".xlsx") else b""
         if extension == ".pdf":
-            text = extract_pdf_text(path)
+            text = extract_pdf_text(data, name)
             peek = text[:PDF_PEEK_CHARS]
         elif extension == ".csv":
-            rows = extract_csv_rows(path)
+            rows = extract_csv_rows(data, name)
             headers = list(rows[0].keys())
             # Identifier columns are masked by header name before the peek is even
             # rendered. The pattern rules that run later need 9+ digits to fire, so a
@@ -86,7 +88,7 @@ def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> Documen
                 for row in cells
             )
         elif extension == ".xlsx":
-            rows_x = extract_xlsx_rows(path)
+            rows_x = extract_xlsx_rows(data, name)
             headers_x = [str(c) if c is not None else "" for c in rows_x[0]]
             cells_x, _ = redact_columns(headers_x, rows_x[1:TABULAR_PEEK_ROWS])
             peek = "\n".join(
@@ -211,7 +213,7 @@ async def orchestrate_parse_stream(
     # institution or product name is never redacted out of a digest peek.
     account_choices, accounts_by_code = await _load_account_choices(db)
     keep_terms = [c.account_name for c in account_choices]
-    digests = [_build_digest(d, keep_terms) for d in pending]
+    digests = [await _build_digest(d, keep_terms) for d in pending]
 
     logger.info(
         "Calling orchestrator for period %s with %d pending docs and %d active accounts",

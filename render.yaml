@@ -34,7 +34,7 @@ projects:
                 value: staging
               - key: SECRET_KEY
                 sync: false
-              - key: DATABASE_URL # Supabase `stage` branch, transaction pooler
+              - key: DATABASE_URL # staging Supabase project, session pooler (port 5432)
                 sync: false
               - key: PYDANTIC_AI_GATEWAY_API_KEY
                 sync: false
@@ -48,6 +48,17 @@ projects:
                 sync: false
               - key: SCRUB_BEFORE_LLM
                 value: "true"
+              # Uploaded documents: the project's private bucket and its S3 keys.
+              - key: SUPABASE_URL
+                sync: false
+              - key: STORAGE_BUCKET
+                sync: false
+              - key: STORAGE_REGION
+                sync: false
+              - key: STORAGE_ACCESS_KEY_ID
+                sync: false
+              - key: STORAGE_SECRET_ACCESS_KEY
+                sync: false
               - key: LOG_LEVEL
                 value: INFO
               # APNs (iOS push). Staging targets the APNs sandbox so Debug/Staging iOS
@@ -113,7 +124,7 @@ projects:
                 value: production
               - key: SECRET_KEY
                 sync: false
-              - key: DATABASE_URL # Supabase prod project, transaction pooler
+              - key: DATABASE_URL # prod Supabase project, session pooler (port 5432)
                 sync: false
               - key: PYDANTIC_AI_GATEWAY_API_KEY
                 sync: false
@@ -125,6 +136,17 @@ projects:
                 sync: false
               - key: SCRUB_BEFORE_LLM
                 value: "true"
+              # Uploaded documents: the project's private bucket and its S3 keys.
+              - key: SUPABASE_URL
+                sync: false
+              - key: STORAGE_BUCKET
+                sync: false
+              - key: STORAGE_REGION
+                sync: false
+              - key: STORAGE_ACCESS_KEY_ID
+                sync: false
+              - key: STORAGE_SECRET_ACCESS_KEY
+                sync: false
               - key: LOG_LEVEL
                 value: INFO
               # APNs (iOS push). notify_user() is a no-op until these are set.

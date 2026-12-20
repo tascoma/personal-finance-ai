@@ -30,6 +30,7 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.review_queue import ReviewQueue
+from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
     extract_csv_rows,
@@ -60,18 +61,18 @@ async def account_keep_terms(db: AsyncSession) -> list[str]:
     return [name for name in result.all() if name]
 
 
-async def _pdf_text_for_llm(db: AsyncSession, path: Path, doc_label: str) -> str:
+async def _pdf_text_for_llm(db: AsyncSession, data: bytes, name: str, doc_label: str) -> str:
     """Read a PDF and redact it before it becomes an LLM prompt.
 
     This is the only place full statement text leaves the process, so the scrub
     happens here rather than at each extractor.
     """
-    text = extract_pdf_text(path)
+    text = extract_pdf_text(data, name)
     if not get_settings().scrub_before_llm:
         logger.warning("SCRUB_BEFORE_LLM is off — sending raw %s text to the LLM", doc_label)
         return text
     scrubbed, report = scrub_text(text, keep_terms=await account_keep_terms(db))
-    logger.info("Scrubbed %s %s: %s", doc_label, path.name, report.summary())
+    logger.info("Scrubbed %s %s: %s", doc_label, name, report.summary())
     return scrubbed
 
 
@@ -264,8 +265,8 @@ async def _extract_transactions(
     `_PreparedTxn` carries the suggested account + confidence so persistence
     only has to compute the dedup hash and insert.
     """
-    path = Path(document.file_path)
-    extension = path.suffix.lower()
+    name = document.file_name
+    extension = Path(name).suffix.lower()
     doc_type = document.document_type
 
     if doc_type == "manual":
@@ -282,11 +283,13 @@ async def _extract_transactions(
             "Document type is 'unknown' — run the orchestrator to classify it before parsing"
         )
 
+    data = await read_file(document)
+
     if doc_type == "paystub":
         if extension != ".pdf":
             raise ParseError(f"Paystubs must be .pdf (got {extension})")
-        logger.debug("Extracting paystub via LLM: %s", path.name)
-        text = await _pdf_text_for_llm(db, path, "paystub")
+        logger.debug("Extracting paystub via LLM: %s", name)
+        text = await _pdf_text_for_llm(db, data, name, "paystub")
         extracted: ExtractedPaystubs = await run_paystub_extractor(text)
         prepared = await _prepare_paystub_lines(db, extracted, document.source_account_code)
         return prepared, AGENT_MODEL
@@ -294,8 +297,8 @@ async def _extract_transactions(
     if doc_type == "mortgage_statement":
         if extension != ".pdf":
             raise ParseError(f"Mortgage statements must be .pdf (got {extension})")
-        logger.debug("Extracting mortgage statement via LLM: %s", path.name)
-        text = await _pdf_text_for_llm(db, path, "mortgage statement")
+        logger.debug("Extracting mortgage statement via LLM: %s", name)
+        text = await _pdf_text_for_llm(db, data, name, "mortgage statement")
         extracted_mortgage: ExtractedMortgage = await run_mortgage_extractor(text)
         prepared = _prepare_mortgage_lines(extracted_mortgage, document.period_id)
         return prepared, AGENT_MODEL
@@ -304,22 +307,22 @@ async def _extract_transactions(
     # Rows are always decoded deterministically; the LLM is only consulted when the
     # header row itself is unrecognized, so `llm_model` is set only if that happened.
     if extension == ".csv":
-        logger.debug("Parsing CSV statement: %s", path.name)
-        rows = extract_csv_rows(path)
+        logger.debug("Parsing CSV statement: %s", name)
+        rows = extract_csv_rows(data, name)
         txns, used_llm = await csv_to_transactions_async(rows)
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
         return prepared, AGENT_MODEL if used_llm else None
 
     if extension == ".xlsx":
-        logger.debug("Parsing XLSX statement: %s", path.name)
-        rows_x = extract_xlsx_rows(path)
+        logger.debug("Parsing XLSX statement: %s", name)
+        rows_x = extract_xlsx_rows(data, name)
         txns, used_llm = await xlsx_to_transactions_async(rows_x)
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
         return prepared, AGENT_MODEL if used_llm else None
 
     if extension == ".pdf":
-        logger.debug("Extracting PDF statement via LLM: %s", path.name)
-        text = await _pdf_text_for_llm(db, path, "statement")
+        logger.debug("Extracting PDF statement via LLM: %s", name)
+        text = await _pdf_text_for_llm(db, data, name, "statement")
         extracted_stmt: ExtractedStatement = await run_statement_extractor(text)
         prepared = await _prepare_statement_txns(
             db, extracted_stmt.transactions, document.source_account_code
@@ -464,12 +467,12 @@ async def _post_opening_balances(db: AsyncSession, document: Document) -> int:
     The reader only checks shape; we validate sign-vs-account-type here so a
     user-facing ParseError carries the offending account.
     """
-    path = Path(document.file_path)
-    if path.suffix.lower() != ".xlsx":
+    extension = Path(document.file_name).suffix.lower()
+    if extension != ".xlsx":
         raise ParseError(
-            f"Opening balances must be uploaded as .xlsx (got {path.suffix})"
+            f"Opening balances must be uploaded as .xlsx (got {extension})"
         )
-    rows = read_opening_balances_xlsx(path)
+    rows = read_opening_balances_xlsx(await read_file(document), document.file_name)
 
     period = await db.get(Period, document.period_id)
     if period is None:

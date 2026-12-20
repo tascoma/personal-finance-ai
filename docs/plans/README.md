@@ -6,8 +6,8 @@ One file per feature, written before the work starts. Each plan covers the goal,
 |---|---|
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
 | [Render services](render-services.md) | In progress (services created, dashboard settings left) |
-| [Environments](environments.md) | In progress (code on `feat/environments`, Render steps left) |
-| [Document storage](document-storage.md) | Planned |
+| [Environments](environments.md) | In progress (code merged in PR #46; prod migration and `stage` branch left) |
+| [Document storage](document-storage.md) | In progress (code on `feat/document-storage`, backfills left) |
 | [Supabase Auth](supabase-auth.md) | Planned |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -27,8 +27,10 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] `main` deployed to both backends; `/health` returns 200
 - [x] Repo config points at the new URLs (`render.yaml`, READMEs, iOS xcconfigs)
 - [ ] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
-- [ ] Backends: health check path `/health`, pre-deploy `uv run --no-dev alembic upgrade head`, `--workers 1`
-- [ ] Prod backend and frontend: auto-deploy off. Staging: deploy after CI passes
+- [x] Migrations on deploy: prod pre-deploy command, staging build command
+- [ ] Backends: staging start command and `/health`; prod build command `--no-dev` (prod start command and `/health` done)
+- [x] Prod backend and frontend: auto-deploy off
+- [ ] Staging: deploy after CI passes (now on every commit)
 - [ ] Prod frontend build command: `npm ci && npm run build`
 - [ ] iOS: new Staging and Release builds against the new URLs
 
@@ -40,16 +42,16 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] `scripts/seed_accounts.py`; remove `create_all` and seed from startup
 - [x] Tracing reads `LOGFIRE_ENVIRONMENT` instead of `APP_ENV`
 - [x] Copy prod's data into the staging project
-- [ ] Both backends on the session pooler (port 5432); drop `statement_cache_size=0`
+- [x] Both backends on the session pooler (port 5432); drop `statement_cache_size=0`
 - [ ] Prod migrated to head (`device_tokens`)
 - [ ] Delete the Supabase `stage` branch and its references
 
 **Document storage** ([plan](document-storage.md))
-- [ ] `documents` bucket and S3 keys in staging, then prod
-- [ ] `scripts/check_storage.py`
-- [ ] Backend: `services/storage.py`, `storage_key` migration, readers take bytes, `FakeStorage` tests
-- [ ] Backfill staging, then prod
-- [ ] Retire `backend/uploads/` and `UPLOAD_ROOT`
+- [x] Bucket and S3 keys in staging and prod
+- [x] `scripts/check_storage.py` (passed on staging)
+- [x] Backend: `services/storage.py`, `storage_key` migration, readers take bytes, `FakeStore` tests
+- [ ] Backfill staging, then prod (14 of 42 files exist locally; 28 need uploading again)
+- [ ] Retire `backend/uploads/` and drop `documents.file_path`
 
 **Supabase Auth** ([plan](supabase-auth.md))
 - [ ] Staging, then prod: sign-ups off, ECC/RSA signing key, one user

@@ -1,6 +1,6 @@
 """Document service — uploaded source files for a period.
 
-Owns the file-system writes and DB rows for documents. No LLM calls live here;
+Owns the stored files (see app.services.storage) and DB rows for documents. No LLM calls live here;
 parsing happens later in the Parse phase. Documents always start at
 `parse_status = "pending"`.
 """
@@ -20,10 +20,10 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.review_queue import ReviewQueue
+from app.services import storage
+from app.services.file_readers import ParseError
 
 logger = logging.getLogger(__name__)
-
-UPLOAD_ROOT = Path(__file__).resolve().parents[2] / "uploads"
 
 ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset(
     {"paystub", "bank_statement", "credit_card", "investment", "mortgage_statement", "manual", "opening_balances", "unknown"}
@@ -35,18 +35,32 @@ class DocumentError(Exception):
     """Raised for invalid document operations (bad input, missing rows, closed periods)."""
 
 
-def _unique_destination(directory: Path, file_name: str) -> Path:
-    """Return a path inside `directory` that does not collide with an existing file.
+async def read_file(document: Document) -> bytes:
+    """The document's uploaded file, from storage."""
+    if document.storage_key is None:
+        raise ParseError(
+            f"The file for {document.file_name} is missing. Delete the document and upload it again."
+        )
+    try:
+        return await storage.get_store().read(document.storage_key)
+    except FileNotFoundError:
+        raise ParseError(
+            f"The file for {document.file_name} is missing. Delete the document and upload it again."
+        ) from None
 
-    If `file_name` is free, use it. Otherwise append a short UUID suffix to the stem
-    so we never silently overwrite a previous upload.
+
+async def remove_files(keys: Sequence[str | None]) -> None:
+    """Delete files from storage, after their rows are gone.
+
+    A file left behind is only a leak, so a failure here is logged, not raised.
     """
-    candidate = directory / file_name
-    if not candidate.exists():
-        return candidate
-    stem = candidate.stem
-    suffix = candidate.suffix
-    return directory / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
+    for key in keys:
+        if key is None:
+            continue
+        try:
+            await storage.get_store().remove(key)
+        except Exception:
+            logger.exception("Could not delete %s from storage", key)
 
 
 async def save_upload(
@@ -59,9 +73,8 @@ async def save_upload(
     if document_type not in ALLOWED_DOCUMENT_TYPES:
         raise DocumentError(f"Invalid document_type: {document_type}")
 
-    # Reduce the client-supplied filename to a bare basename before using it for
-    # any filesystem path — an untrusted multipart filename like "../../foo.pdf"
-    # would otherwise escape the period directory on both write and later unlink.
+    # Keep only the basename of the client-supplied filename: it is shown in the UI,
+    # and an untrusted multipart name like "../../foo.pdf" means nothing here.
     file_name = Path(upload.filename or "").name
     extension = Path(file_name).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
@@ -75,41 +88,33 @@ async def save_upload(
     if period.status != "open":
         raise DocumentError("Documents can only be uploaded to an open period")
 
-    directory = UPLOAD_ROOT / str(period_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    destination = _unique_destination(directory, file_name)
-    # Defence in depth: never let a destination resolve outside the period dir.
-    if not destination.resolve().is_relative_to(directory.resolve()):
-        raise DocumentError("Invalid file name")
-
-    # Stream to disk in chunks and abort the moment the size limit is exceeded, so a
-    # large upload is never fully buffered in memory before being rejected.
+    # Read in chunks and stop the moment the size limit is exceeded, so a large upload
+    # is never fully buffered before being rejected.
     max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
-    bytes_written = 0
-    chunk_size = 1024 * 1024
-    try:
-        with destination.open("wb") as out:
-            while chunk := await upload.read(chunk_size):
-                bytes_written += len(chunk)
-                if bytes_written > max_bytes:
-                    raise DocumentError(
-                        f"File exceeds maximum upload size of {get_settings().max_upload_size_mb} MB"
-                    )
-                out.write(chunk)
-    except DocumentError:
-        destination.unlink(missing_ok=True)
-        raise
+    data = bytearray()
+    while chunk := await upload.read(1024 * 1024):
+        data += chunk
+        if len(data) > max_bytes:
+            raise DocumentError(
+                f"File exceeds maximum upload size of {get_settings().max_upload_size_mb} MB"
+            )
 
     document = Document(
+        document_id=uuid.uuid4(),
         period_id=period_id,
         document_type=document_type,
         file_name=file_name,
-        file_path=str(destination),
         source_account_code=source_account_code,
         parse_status="pending",
     )
+    document.storage_key = storage.document_key(period_id, document.document_id, extension)
+    await storage.get_store().write(document.storage_key, bytes(data), upload.content_type)
     db.add(document)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await remove_files([document.storage_key])
+        raise
     await db.refresh(document)
     logger.info(
         "Uploaded document %s (%s) for period %s",
@@ -150,7 +155,6 @@ async def get_or_create_manual_document(
         period_id=period_id,
         document_type="manual",
         file_name="manual-entries",
-        file_path="manual",
         source_account_code=None,
         parse_status="complete",
     )
@@ -195,6 +199,6 @@ async def delete_document(db: AsyncSession, document_id: uuid.UUID) -> None:
     await db.execute(delete(JournalEntry).where(JournalEntry.source_document_id == document_id))
     await db.execute(delete(Document).where(Document.document_id == document_id))
 
-    Path(document.file_path).unlink(missing_ok=True)
     await db.commit()
+    await remove_files([document.storage_key])
     logger.info("Deleted document %s", document_id)

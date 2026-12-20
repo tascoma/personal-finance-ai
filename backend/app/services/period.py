@@ -30,6 +30,7 @@ from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.models.review_queue import ReviewQueue
 from app.models.stated_balance import StatedBalance
+from app.services.document import remove_files
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,9 @@ async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
     # Delete in FK dependency order so no constraint is violated.
     # review_queue → raw_transactions → journal_lines → journal_entries
     #              → documents → stated_balances → reconciliation → period
+    storage_keys = list(
+        await db.scalars(select(Document.storage_key).where(Document.period_id == period_id))
+    )
     await db.execute(delete(ReviewQueue).where(ReviewQueue.period_id == period_id))
     await db.execute(delete(RawTransaction).where(RawTransaction.period_id == period_id))
     entry_ids = await db.scalars(
@@ -188,4 +192,5 @@ async def delete_period(db: AsyncSession, period_id: uuid.UUID) -> None:
     await db.execute(delete(Reconciliation).where(Reconciliation.period_id == period_id))
     await db.delete(period)
     await db.commit()
+    await remove_files(storage_keys)
     logger.info("Deleted period %s", period_id)

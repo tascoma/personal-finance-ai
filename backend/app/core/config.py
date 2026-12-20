@@ -46,6 +46,14 @@ class Settings(BaseSettings):
 
     # Logfire write token. Traces of agent runs are sent only when this is set.
     logfire_token: SecretStr | None = None
+
+    # Supabase project, e.g. https://<ref>.supabase.co. Local dev uses the staging project.
+    supabase_url: str | None = None
+    # Supabase Storage, in the same project as supabase_url. Holds uploaded documents.
+    storage_bucket: str = "documents"
+    storage_region: str | None = None
+    storage_access_key_id: SecretStr | None = None
+    storage_secret_access_key: SecretStr | None = None
     logfire_environment: str = "development"
 
     # Database connection options

@@ -99,7 +99,6 @@ async def test_delete_period_removes_all_children(session_factory):
             period_id=pid,
             document_type="bank_statement",
             file_name="test.csv",
-            file_path="/tmp/test.csv",
             source_account_code=100101,
             parse_status="complete",
         )
@@ -264,6 +263,33 @@ async def test_advance_status_illegal_skip_returns_400(client: AsyncClient, sess
         json={"new_status": "closed"},
     )
     assert response.status_code == 400
+
+
+async def test_delete_period_removes_stored_files(session_factory, store):
+    async with session_factory() as session:
+        period = await period_service.create_period(session, 2026, 1)
+        pid = period.period_id
+        other = await period_service.create_period(session, 2026, 2)
+        keys = []
+        for i in range(2):
+            key = f"{pid}/doc{i}.csv"
+            store.files[key] = b"a,b\n"
+            keys.append(key)
+            session.add(Document(
+                period_id=pid, document_type="manual", file_name=f"doc{i}.csv",
+                storage_key=key, parse_status="pending",
+            ))
+        other_key = f"{other.period_id}/keep.csv"
+        store.files[other_key] = b"a,b\n"
+        session.add(Document(
+            period_id=other.period_id, document_type="manual", file_name="keep.csv",
+            storage_key=other_key, parse_status="pending",
+        ))
+        await session.commit()
+
+        await period_service.delete_period(session, pid)
+
+    assert set(store.files) == {other_key}
 
 
 async def test_delete_period_via_api(client: AsyncClient, session_factory):

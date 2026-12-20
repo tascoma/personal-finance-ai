@@ -68,7 +68,6 @@ async def statement_doc(session_factory, open_period):
             period_id=open_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path="/tmp/bank.csv",
             source_account_code=100101,
             parse_status="complete",
         )
@@ -85,7 +84,6 @@ async def paystub_doc(session_factory, open_period):
             period_id=open_period.period_id,
             document_type="paystub",
             file_name="paystub.pdf",
-            file_path="/tmp/paystub.pdf",
             source_account_code=100101,
             parse_status="complete",
         )
@@ -266,7 +264,6 @@ async def test_approve_reject_route(client, journal_period, session_factory):
             period_id=journal_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path="/tmp/bank.csv",
             source_account_code=100101,
             parse_status="complete",
         )
@@ -300,7 +297,6 @@ async def test_update_account_route(client, journal_period, session_factory):
             period_id=journal_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path="/tmp/bank.csv",
             source_account_code=100101,
             parse_status="complete",
         )
@@ -377,7 +373,6 @@ async def test_classify_scrubs_the_prompt_but_stores_the_verbatim_description(
             period_id=journal_period.period_id,
             document_type="bank_statement",
             file_name="bank.csv",
-            file_path="/tmp/bank.csv",
             source_account_code=100101,
             parse_status="complete",
         )

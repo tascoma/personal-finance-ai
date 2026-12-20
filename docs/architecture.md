@@ -83,7 +83,10 @@ ever opened up, or it's an IDOR waiting to happen.
   (open → pending_review → … ), the unit that documents/transactions/entries
   belong to and that the close wizard operates on.
 - **`documents`** — an uploaded statement/paystub, tied to a period and a
-  `source_account_code`, with a `parse_status`.
+  `source_account_code`, with a `parse_status`. The file itself is in the
+  project's private Storage bucket under `storage_key`
+  (`{period_id}/{document_id}{ext}`, see `app/services/storage.py`); manual
+  documents have none.
 - **`raw_transactions`** — line items extracted from a document before
   posting, carrying a classifier-suggested account + confidence.
 - **`journal_entries` / `journal_lines`** — the posted, balanced double-entry
@@ -174,23 +177,29 @@ XcodeGen source of truth; the `.xcodeproj` is generated and gitignored.
 
 - **GitHub** (`tascoma/personal-finance-ai`) is the source of truth. CI
   (`.github/workflows/ci.yml`) runs on every pull request and push to `main`.
-- **Render** runs four services in `oregon`, declared in `render.yaml` as a
-  Blueprint with a Staging and a Production environment. No Docker:
+- **Render** runs four services in `oregon`, described in `render.yaml` (the
+  services were created by hand, so the Blueprint isn't applied; keep the
+  dashboard in step with it). No Docker:
   - Backends use the native Python runtime with `rootDir: backend/`, built with
-    `uv sync` and started with a single uvicorn worker. `personal-finance-ai-stage`
+    `uv sync` and started with a single uvicorn worker. `personal-finance-ai-backend-stage`
     (free) deploys from `main` once CI passes and runs migrations in its build
-    command; `personal-finance-ai` (starter) is deployed by hand and runs
-    migrations in its `preDeployCommand`.
+    command; `personal-finance-ai-backend-prod` (starter) is deployed by hand and
+    runs migrations in its `preDeployCommand`.
   - Frontends are static sites with `rootDir: frontend/` that rewrite `/api/*`
     to their backend. Staging deploys after CI; production by hand.
-- **Supabase** is the actual database, accessed via `asyncpg`. Schema is
-  owned entirely by Alembic — never edit tables through the Supabase UI.
-  - **Prod** — persistent main branch project, used by the prod Render
-    service.
-  - **Stage** — a persistent Supabase branch, used by the staging Render
-    backend and local dev. Bootstrapped empty (no prod data
-    carryover).
-  - Both `DATABASE_URL`s are the transaction-pooler URI on port 6543.
+- **Postgres**, accessed via `asyncpg`. Schema is owned entirely by Alembic —
+  never edit tables through the Supabase UI.
+  - **Local** — Postgres 18 (Homebrew): `finance` for development,
+    `finance_test` for the tests.
+  - **Staging** — its own Supabase project (`aeuagjidcqhnestjlaxk`), used by
+    the staging backend.
+  - **Prod** — Supabase project `bupibumcqijqpsqisslg`, used by the prod
+    backend.
+  - Render's `DATABASE_URL`s are each project's session pooler URI (port 5432).
+- **Supabase Storage** — uploaded documents, in a private bucket per project
+  (`STORAGE_BUCKET`), reached only by the backend with S3 keys. Local
+  development uses the staging bucket. `uv run python -m scripts.check_storage`
+  tests the keys.
 - **Pydantic AI Gateway** — every agent calls Claude Haiku 5.5 through it;
   requires `PYDANTIC_AI_GATEWAY_API_KEY`. Change the model in
   `app/agents/models.py`.
