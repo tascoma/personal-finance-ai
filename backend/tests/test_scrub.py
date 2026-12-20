@@ -545,6 +545,7 @@ def test_empty_input():
         "JANE Q. DOE JR.",
         "Jane Q. Doe",
         "JANEQUINNDOE",  # some PDFs extract the address block with no spaces
+        "DIANAQUINNCO",  # ends in a short business word, still a person
     ],
 )
 def test_name_above_an_address_is_redacted(name_line):
@@ -562,6 +563,8 @@ def test_name_before_the_next_columns_label_is_redacted_and_the_label_kept():
     "line",
     [
         "SHELLPOINT MORTGAGE SERVICING",
+        "NEWREZLLC",  # glued: a PDF that strips spaces
+        "ACMEMORTGAGE",
         "Wal-Mart Associates, Inc.",
         "NextDueDate 12/01/2026",
         "Amount Due $2,313.56",

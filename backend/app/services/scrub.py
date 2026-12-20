@@ -597,8 +597,17 @@ def _clean_name(name: str) -> str:
     return name.strip().rstrip(".,")
 
 
+# Business words long enough to spot at the end of a glued name ("NEWREZLLC").
+# The short ones ("CO", "NA", "LP") would match the end of a person's name.
+_GLUED_BUSINESS_SUFFIXES = tuple(w for w in _BUSINESS_WORDS if len(w) >= 3)
+
+
 def _is_business(name: str) -> bool:
-    return any(w.strip(".,").upper() in _BUSINESS_WORDS for w in name.split())
+    words = [w.strip(".,").upper() for w in name.split()]
+    if any(w in _BUSINESS_WORDS for w in words):
+        return True
+    # A PDF that strips spaces glues the suffix on: "NEWREZLLC", "ACMEMORTGAGE".
+    return len(words) == 1 and words[0].endswith(_GLUED_BUSINESS_SUFFIXES)
 
 
 def _redact_name_above_address(text: str, report: ScrubReport) -> str:
