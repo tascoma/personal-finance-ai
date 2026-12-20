@@ -26,6 +26,7 @@ from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
 from app.models.term import Term
+from app.services import file_readers
 from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services.file_readers import (
@@ -382,7 +383,7 @@ async def test_xlsx_credit_card_signs_match(session_factory, xlsx_document):
 async def test_paystub_maps_known_labels_and_flags_unknown(
     session_factory, paystub_document, monkeypatch
 ):
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub paystub text")
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: "stub paystub text")
     stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(
             paystubs=[
@@ -425,7 +426,7 @@ async def test_paystub_maps_known_labels_and_flags_unknown(
 async def test_paystub_with_two_periods_extracts_all_lines(
     session_factory, paystub_document, monkeypatch
 ):
-    monkeypatch.setattr(parse_service, "extract_pdf_text", lambda data, name: "stub two-period paystub text")
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: "stub two-period paystub text")
     stub_agent(monkeypatch, paystub_agent,
         AsyncMock(return_value=ExtractedPaystubs(
             paystubs=[
@@ -473,7 +474,7 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
         session.add(Term(term="Jane Doe", kind="name", source="user"))
         await session.commit()
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT + "JANE DOE\n"
+        file_readers, "extract_pdf_text", lambda data, name: RAW_STATEMENT_TEXT + "JANE DOE\n"
     )
     extractor = AsyncMock(return_value=ExtractedStatement(
         transactions=[
@@ -512,7 +513,7 @@ async def test_chart_of_accounts_names_survive_the_scrub(
 ):
     """`Checking` is a seeded account name — the orchestrator matches on it."""
     monkeypatch.setattr(
-        parse_service,
+        file_readers,
         "extract_pdf_text",
         lambda data, name: "Checking 1234 N MAIN ST\nAccountNumber 1234567890\n",
     )
@@ -532,7 +533,7 @@ async def test_parsing_a_document_learns_the_name_above_its_address(
     session_factory, statement_pdf_document, monkeypatch
 ):
     monkeypatch.setattr(
-        parse_service,
+        file_readers,
         "extract_pdf_text",
         lambda data, name: "JANE Q DOE\n1234 N MAIN ST\nSPRINGFIELD, IL 62704\n" + RAW_STATEMENT_TEXT,
     )
@@ -549,7 +550,7 @@ async def test_parsing_a_document_learns_the_name_above_its_address(
 
 async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, monkeypatch):
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"
+        file_readers, "extract_pdf_text", lambda data, name: "Emp #: 123456789\nREGULAR EARNING 3,000.00\n"
     )
     extractor = AsyncMock(return_value=ExtractedPaystubs(paystubs=[]))
     stub_agent(monkeypatch, paystub_agent, extractor)
@@ -564,11 +565,11 @@ async def test_paystub_prompt_is_scrubbed(session_factory, paystub_document, mon
     assert "REGULAR EARNING 3,000.00" in prompt
 
 
-async def test_account_keep_terms_returns_active_account_names(session_factory):
+async def test_context_keeps_active_account_names(session_factory):
     async with session_factory() as session:
-        terms = await parse_service.account_keep_terms(session)
-    assert "Checking" in terms
-    assert "Mastercard" in terms
+        ctx = await parse_service.load_context(session)
+    assert "Checking" in ctx.keep_terms
+    assert "Mastercard" in ctx.keep_terms
 
 
 async def test_reparse_replaces_prior_rows(session_factory, csv_document):
@@ -733,7 +734,7 @@ async def test_mortgage_statement_monthly_payment(
 ):
     """Regular monthly statement: principal, interest, and an escrow deposit."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
+        file_readers, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(
@@ -773,7 +774,7 @@ async def test_mortgage_escrow_disbursement(
 ):
     """Escrow analysis statement: all five components present."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
+        file_readers, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(
@@ -804,7 +805,7 @@ async def test_mortgage_statement_omits_zero_components(
 ):
     """Components with zero amount are skipped (e.g. no escrow on some loans)."""
     monkeypatch.setattr(
-        parse_service, "extract_pdf_text", lambda data, name: "stub mortgage text"
+        file_readers, "extract_pdf_text", lambda data, name: "stub mortgage text"
     )
     stub_agent(monkeypatch, mortgage_agent,
         AsyncMock(return_value=ExtractedMortgage(

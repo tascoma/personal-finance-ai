@@ -8,8 +8,10 @@ or to an extractor agent.
 """
 
 import csv as _csv
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
+from pathlib import Path
 from typing import Any
 
 import openpyxl
@@ -18,6 +20,31 @@ import pdfplumber
 
 class ParseError(Exception):
     """Raised when a file is corrupt, empty, or in an unrecognized shape."""
+
+
+@dataclass(slots=True)
+class Decoded:
+    """A document's bytes and their decoded form, read once for the router's peek and the parse.
+
+    Exactly one of `pdf_text`, `csv_rows` and `xlsx_rows` is set, by extension.
+    """
+
+    data: bytes
+    pdf_text: str | None = None
+    csv_rows: list[dict[str, str]] | None = None
+    xlsx_rows: list[list[Any]] | None = None
+
+
+def decode(data: bytes, name: str) -> Decoded:
+    """Decode a file by its extension. Raises ParseError for an unreadable or unsupported file."""
+    extension = Path(name).suffix.lower()
+    if extension == ".pdf":
+        return Decoded(data, pdf_text=extract_pdf_text(data, name))
+    if extension == ".csv":
+        return Decoded(data, csv_rows=extract_csv_rows(data, name))
+    if extension == ".xlsx":
+        return Decoded(data, xlsx_rows=extract_xlsx_rows(data, name))
+    raise ParseError(f"Unsupported extension: {extension}")
 
 
 def extract_pdf_text(data: bytes, name: str) -> str:

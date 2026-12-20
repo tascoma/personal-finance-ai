@@ -414,3 +414,32 @@ async def test_classify_scrubs_the_prompt_but_stores_the_verbatim_description(
         stored = await session.get(RawTransaction, txn.raw_txn_id)
     # Verbatim in the database — the dedup hash in `parse` is computed from it.
     assert stored.description == raw
+
+
+async def test_classify_runs_batches_concurrently(session_factory, statement_doc, open_period, monkeypatch):
+    import asyncio
+
+    for i in range(60):  # three batches of up to 25
+        await _add_staged_txn(session_factory, statement_doc, f"SHOP {i}", Decimal("-1.00"))
+    started = 0
+    all_started = asyncio.Event()
+
+    async def classifier(prompt):
+        nonlocal started
+        started += 1
+        if started == 3:
+            all_started.set()
+        # Each batch waits for the others: run one at a time, this would time out.
+        await asyncio.wait_for(all_started.wait(), timeout=2)
+        ids = [line.split(" | ")[0] for line in prompt.split("Transactions to classify:\n")[1].splitlines()[1:]]
+        return ClassifierOutput(suggestions=[
+            TxnSuggestion(id=i, account_code=520101, confidence=0.9, reasoning="shop") for i in ids
+        ])
+
+    stub_agent(monkeypatch, classifier_agent, classifier)
+
+    async with session_factory() as session:
+        count = await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    assert count == 60

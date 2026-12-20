@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from collections.abc import Sequence
@@ -7,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, classifier_agent
-from app.agents.models import AGENT_MODEL, AgentError, get_model
+from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
@@ -82,18 +83,11 @@ async def classify_period(
     }
     valid_codes: set[int] = {a.account_code for a in all_accounts}
 
-    all_suggestions: list = []
     batch_size = 25
-    total_batches = (len(txn_inputs) + batch_size - 1) // batch_size
-    for batch_num, batch_start in enumerate(range(0, len(txn_inputs), batch_size), start=1):
-        batch = txn_inputs[batch_start : batch_start + batch_size]
-        logger.info(
-            "Classifying batch %d/%d (%d txns) for period %s",
-            batch_num,
-            total_batches,
-            len(batch),
-            period_id,
-        )
+    batches = [txn_inputs[i : i + batch_size] for i in range(0, len(txn_inputs), batch_size)]
+    limit = asyncio.Semaphore(MODEL_CONCURRENCY)
+
+    async def run_batch(batch_num: int, batch: list[TxnInput]) -> list:
         # txn descriptions are untrusted (lifted verbatim from uploaded statements),
         # so they can carry prompt-injection text. The blast radius is bounded: the
         # agent returns a structured ClassifierOutput and any account_code it picks is
@@ -104,24 +98,31 @@ async def classify_period(
             f"Chart of accounts:\n{coa_table}\n\n"
             f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms, redact_terms)}"
         )
-        try:
-            result = await classifier_agent.run(user_prompt, model=get_model(AGENT_MODEL))
-        except Exception as exc:
-            logger.exception(
-                "Classifier agent call failed for period %s (batch %d/%d)",
-                period_id,
+        async with limit:
+            logger.info(
+                "Classifying batch %d/%d (%d txns) for period %s",
                 batch_num,
-                total_batches,
+                len(batches),
+                len(batch),
+                period_id,
             )
-            raise AgentError("classifier failed") from exc
-        output = result.output
-        logger.info(
-            "Batch %d/%d returned %d suggestions",
-            batch_num,
-            total_batches,
-            len(output.suggestions),
-        )
-        all_suggestions.extend(output.suggestions)
+            try:
+                result = await classifier_agent.run(user_prompt, model=get_model(AGENT_MODEL))
+            except Exception as exc:
+                logger.exception(
+                    "Classifier agent call failed for period %s (batch %d/%d)",
+                    period_id,
+                    batch_num,
+                    len(batches),
+                )
+                raise AgentError("classifier failed") from exc
+        suggestions = result.output.suggestions
+        logger.info("Batch %d/%d returned %d suggestions", batch_num, len(batches), len(suggestions))
+        return suggestions
+
+    # Batches run concurrently, capped; the results are applied below, in order, on the session.
+    results = await asyncio.gather(*(run_batch(n, b) for n, b in enumerate(batches, start=1)))
+    all_suggestions = [s for batch_suggestions in results for s in batch_suggestions]
 
     updated = 0
     for suggestion in all_suggestions:
