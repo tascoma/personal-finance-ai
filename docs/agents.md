@@ -80,7 +80,7 @@ return result.output
   becomes a validation error the model corrects on its next try (`retries={"tools": 2}`).
 - **One `FunctionToolset` per domain**, with `require_parameter_descriptions=True`, so a missing `Args:`
   entry fails at import. Agents register `toolsets=[ledger_toolset]`.
-- **The service scrubs.** Text from statements goes through `scrub_descriptions_for_prompt` in the
+- **The service scrubs.** Text from statements goes through `scrub.for_llm` in the
   service the tool calls (`app/services/account_activity.py`), so every caller gets scrubbed text. Keep
   these lookups out of the service that runs the agent: the agent imports the tools, so a tool importing
   that service would be an import cycle.

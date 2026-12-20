@@ -34,14 +34,9 @@ from typing import Any
 from app.agents.models import AGENT_MODEL, get_model
 from app.agents.schema_mapper import ResolvedColumns, schema_mapper_agent
 from app.agents.statement import ExtractedTxn
-from app.core.config import get_settings
+from app.services import scrub
 from app.services.file_readers import ParseError
-from app.services.scrub import (
-    is_sensitive_column,
-    normalize_header,
-    redact_columns,
-    scrub_text,
-)
+from app.services.scrub import is_sensitive_column, normalize_header, redact_columns
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +303,7 @@ def _build_schema_prompt(headers: Sequence[str], data_rows: Sequence[Sequence[An
     """Header row plus a few redacted sample rows — the whole of what the agent sees.
 
     `redact_columns` masks identifier columns by header name first, then
-    `scrub_text` sweeps the rest, so nothing here depends on a digit-run rule
+    `scrub.for_llm` sweeps the rest, so nothing here depends on a digit-run rule
     catching a short account number.
 
     `mask_bare_identifiers` is on because this path only runs when the headers were
@@ -319,21 +314,14 @@ def _build_schema_prompt(headers: Sequence[str], data_rows: Sequence[Sequence[An
     name to a source account. This agent only names columns, so nothing it needs to
     do is worth letting an institution or product name through unredacted.
     """
-    samples = list(data_rows[:SAMPLE_ROWS])
-    if get_settings().scrub_before_llm:
-        samples, column_report = redact_columns(headers, samples, mask_bare_identifiers=True)
-        rendered = "\n".join(" | ".join(cells) for cells in samples)
-        rendered, text_report = scrub_text(rendered)
-        logger.info(
-            "Scrubbed schema-mapper samples: %s %s",
-            column_report.summary(),
-            text_report.summary(),
-        )
-    else:
-        logger.warning("SCRUB_BEFORE_LLM is off — sending raw sample rows to the LLM")
-        rendered = "\n".join(
-            " | ".join("" if c is None else str(c) for c in row) for row in samples
-        )
+    samples, column_report = redact_columns(
+        headers, list(data_rows[:SAMPLE_ROWS]), mask_bare_identifiers=True
+    )
+    rendered = "\n".join(" | ".join(cells) for cells in samples)
+    rendered, text_report = scrub.for_llm(rendered, "document")
+    logger.info(
+        "Scrubbed schema-mapper samples: %s %s", column_report.summary(), text_report.summary()
+    )
 
     return f"Header row:\n{' | '.join(headers)}\n\nSample rows:\n{rendered}"
 

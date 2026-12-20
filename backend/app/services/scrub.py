@@ -24,10 +24,13 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+Kind = Literal["document", "description"]
 
 MASK = "••"  # "••" — precedes a preserved last-4
 
@@ -193,6 +196,57 @@ _PO_BOX_RE = re.compile(r"\bP\.?[ \t]?O\.?[ \t]?BOX[ \t]*#?[ \t]*\d+", re.IGNORE
 
 _URL_RE = re.compile(r"\b(?:https?://|www\.)\S+", re.IGNORECASE)
 
+# ── names ───────────────────────────────────────────────────────────────────
+# A name has no structure of its own, so it is found by position: after a label
+# that introduces a person, or on the line directly above a mailing address.
+
+# An all-caps word or initial ("MICHAEL", "A", "JR."). The lookahead stops it at a
+# Title-case word, which is how "JANE Q DOE Deposit Date:" ends at "DOE".
+_CAPS_TOKEN = r"[A-Z][A-Z'\-]*\.?(?![a-z])"
+# Words inside a name are one space apart; a wider gap is the next column.
+_CAPS_NAME = rf"[A-Z][A-Z'\-]+(?![a-z])\.?(?:[ \t]{_CAPS_TOKEN}){{1,4}}"
+_TITLE_NAME = (
+    rf"{_NAME_WORD}(?:[ \t](?:{_NAME_WORD}|[A-Z]\.?(?![A-Za-z])|(?:Jr|Sr|II|III|IV)\.?)){{1,4}}"
+)
+# Some PDFs extract an address block with the spaces stripped: "JANEQDOE".
+_GLUED_NAME = r"[A-Z]{6,}"
+
+# Words that make a line above an address a business, not a person.
+_BUSINESS_WORDS = frozenset(
+    "INC LLC LLP LP LTD CORP CO COMPANY BANK MORTGAGE SERVICING SERVICES CREDIT UNION "
+    "FINANCIAL ASSOCIATES TRUST NA".split()
+)
+
+# The next column's label: "Deposit Date:", "Emp #:".
+_NEXT_LABEL = r"[ \t]+[A-Z][A-Za-z]*(?:[ \t]+[A-Z][A-Za-z]*)*[ \t]*#?:"
+
+# A line that is nothing but a name.
+_NAME_LINE_RE = re.compile(rf"[ \t]*(?:{_CAPS_NAME}|{_TITLE_NAME}|{_GLUED_NAME})[ \t]*")
+# A name at the start of a line, followed by the next column's label
+# ("MICHAEL A SCOMA JR. Deposit Date: 11/19/2026").
+_NAME_BEFORE_LABEL_RE = re.compile(
+    rf"^([ \t]*)({_CAPS_NAME}|{_TITLE_NAME})(?={_NEXT_LABEL})"
+)
+
+# Labels that introduce a person, then the name on the same line. A colon is
+# required (except for "pay to the order of"), or "Name Changes" would match.
+_NAME_LABELS = (
+    r"(?:Employee[ \t]+)?Name|Account[ \t]?Holder|(?:Co-)?Borrowers?|Card[ \t]?holder"
+)
+_LABELLED_NAME_RE = re.compile(
+    rf"\b((?i:{_NAME_LABELS})[ \t]*:|(?i:pay[ \t]+to[ \t]+the[ \t]+order[ \t]+of)[ \t]*:?)"
+    rf"[ \t]*({_CAPS_NAME}|{_TITLE_NAME})"
+    # The name ends the line, or is followed by punctuation, a number, a
+    # placeholder, a wide gap or the next label.
+    rf"(?=[ \t]*(?:$|[,;\[\d])|[ \t]{{2,}}|{_NEXT_LABEL})",
+    re.M,
+)
+
+# A mail-merge field that failed to render, with the real value interleaved into
+# the field's name: "Loan Number «L0o2a1n45ID6»39 83". The digits are the value,
+# scattered inside the brackets and spilling after them, so the whole run goes.
+_MERGE_FIELD_RE = re.compile(r"«[^»\n]*\d[^»\n]*»(?:[ \t]*\d+)*")
+
 
 @dataclass(slots=True)
 class ScrubReport:
@@ -214,44 +268,22 @@ class ScrubReport:
 # ── public API ──────────────────────────────────────────────────────────────
 
 
-def scrub_text(text: str, *, keep_terms: Sequence[str] = ()) -> tuple[str, ScrubReport]:
-    """Redact a whole document's text before it becomes an LLM prompt.
+def for_llm(text: str, kind: Kind, *, keep_terms: Sequence[str] = ()) -> tuple[str, ScrubReport]:
+    """Redact text on its way to a model. The only way text reaches one.
 
-    Applies the identifier rules plus the address rules. Returns the scrubbed
-    text and a count-only report.
+    - ``document``: a document's text, a router peek or rendered table samples.
+      Identifier, name and address rules.
+    - ``description``: one memo, journal description or filename. The address
+      rules are skipped because merchant strings legitimately look like
+      addresses ("1200 BROADWAY MARKET" is a store, not a mailing address), and
+      over-redacting them costs the classifier the signal it needs.
+
+    Tables have their identifier columns masked by `redact_columns` first, then
+    their rendered text goes through here as a ``document``.
+
+    Returns the scrubbed text and a count-only report.
     """
-    return _scrub(text, keep_terms=keep_terms, addresses=True)
-
-
-def scrub_description(text: str, *, keep_terms: Sequence[str] = ()) -> str:
-    """Redact a single transaction memo, JE description, or filename.
-
-    Identifier rules only. The address rules are skipped because merchant
-    strings legitimately look like addresses — "1200 BROADWAY MARKET" is a store
-    name, not a mailing address — and over-redacting them costs the classifier
-    the signal it needs.
-    """
-    scrubbed, _ = _scrub(text, keep_terms=keep_terms, addresses=False)
-    return scrubbed
-
-
-def scrub_descriptions_for_prompt(
-    texts: Sequence[str], *, keep_terms: Sequence[str] = (), context: str = "prompt"
-) -> list[str]:
-    """Scrub a batch of descriptions, honoring the `scrub_before_llm` setting.
-
-    The settings gate was re-implemented at five call sites with three different
-    behaviors when disabled: two logged a warning, two logged nothing, and one
-    silently passed the text through. Route the gate through here so turning the
-    escape hatch off is always visible in the logs.
-    """
-    if not get_settings().scrub_before_llm:
-        logger.warning(
-            "PII scrubbing disabled (SCRUB_BEFORE_LLM=false); sending raw text to the LLM for %s",
-            context,
-        )
-        return list(texts)
-    return [scrub_description(t, keep_terms=keep_terms) for t in texts]
+    return _scrub(text, keep_terms=keep_terms, addresses=kind == "document")
 
 
 def last4(value: str) -> str:
@@ -360,10 +392,12 @@ def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[st
     working = _sub_callback(
         _P2P_COUNTERPARTY_RE, _replace_p2p_counterparty, working, report, "counterparty"
     )
+    working = _sub_callback(_LABELLED_NAME_RE, _replace_labelled_name, working, report, "name")
     working = _sub_literal(_EMAIL_RE, "[EMAIL]", working, report, "email")
     working = _sub_literal(_PHONE_RE, "[PHONE]", working, report, "phone")
 
     if addresses:
+        working = _sub_literal(_MERGE_FIELD_RE, "[FIELD]", working, report, "field")
         working = _sub_literal(_PO_BOX_RE, "[ADDRESS]", working, report, "address")
         working = _sub_literal(_STREET_SPACED_RE, "[ADDRESS]", working, report, "address")
         working = _sub_literal(_STREET_GLUED_RE, "[ADDRESS]", working, report, "address")
@@ -371,6 +405,8 @@ def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[st
         working = _sub_literal(
             _ADDRESS_GAP_RE, "[ADDRESS] [CITY, ST ZIP]", working, report, "address"
         )
+        # After the address rules: the anchor is the [ADDRESS] they leave behind.
+        working = _redact_name_above_address(working, report)
 
     working = _sub_literal(_URL_RE, "[URL]", working, report, "url")
     working = _sub_callback(_LONG_NUMBER_RE, _replace_long_number, working, report, "number")
@@ -484,6 +520,43 @@ def _replace_p2p_counterparty(match: re.Match[str]) -> str:
         return match.group(0)
     prefix = match.group(0)[: match.start("name") - match.start(0)]
     return f"{prefix} [NAME]"
+
+
+def _replace_labelled_name(match: re.Match[str]) -> str:
+    """Keep the label, mask the name: "Borrower: [NAME]"."""
+    label, name = match.groups()
+    if _is_business(name):
+        return match.group(0)
+    return f"{label.rstrip()} [NAME]"
+
+
+def _is_business(name: str) -> bool:
+    return any(w.strip(".,").upper() in _BUSINESS_WORDS for w in name.split())
+
+
+def _redact_name_above_address(text: str, report: ScrubReport) -> str:
+    """Mask the name on the line directly above a mailing address.
+
+    An address block is a name, a street and a city line, so once the address
+    rules have found the street, the line above it is the addressee. Only a
+    name-shaped line, or a name-shaped start before the next column's label, is
+    masked; a business name ("SHELLPOINT MORTGAGE SERVICING") is left alone.
+    """
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        if not lines[i + 1].lstrip().startswith("[ADDRESS]"):
+            continue
+        line = lines[i]
+        if _NAME_LINE_RE.fullmatch(line):
+            if _is_business(line):
+                continue
+            lines[i] = "[NAME]"
+        elif (m := _NAME_BEFORE_LABEL_RE.match(line)) and not _is_business(m.group(2)):
+            lines[i] = f"{m.group(1)}[NAME]{line[m.end():]}"
+        else:
+            continue
+        report.counts["name"] = report.counts.get("name", 0) + 1
+    return "\n".join(lines)
 
 
 def _replace_long_number(match: re.Match[str]) -> str:

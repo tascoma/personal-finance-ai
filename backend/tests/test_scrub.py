@@ -8,17 +8,20 @@ import pytest
 
 from app.core.config import get_settings
 from app.services.scrub import (
+    for_llm,
     is_sensitive_column,
     normalize_header,
     redact_columns,
-    scrub_description,
-    scrub_text,
 )
 
 
 def scrubbed(text: str, **kwargs) -> str:
-    """Drop the report — most cases only care about the text."""
-    return scrub_text(text, **kwargs)[0]
+    """A document scrub, without the report — most cases only care about the text."""
+    return for_llm(text, "document", **kwargs)[0]
+
+
+def scrubbed_description(text: str, **kwargs) -> str:
+    return for_llm(text, "description", **kwargs)[0]
 
 
 # ── card numbers (PCI) ──────────────────────────────────────────────────────
@@ -84,12 +87,12 @@ def test_mail_routing_barcode_is_masked():
 
 
 def test_csv_trace_number_is_masked():
-    assert scrub_description("SQ *COFFEE 8829384719283 0429") == "SQ *COFFEE [NUM ••9283] 0429"
+    assert scrubbed_description("SQ *COFFEE 8829384719283 0429") == "SQ *COFFEE [NUM ••9283] 0429"
 
 
 def test_trailing_comma_does_not_shield_a_long_run():
     # The digest peek renders as "Description=REF 8829384719283, ChkRef=".
-    assert scrub_description("REF 8829384719283, next") == "REF [NUM ••9283], next"
+    assert scrubbed_description("REF 8829384719283, next") == "REF [NUM ••9283], next"
 
 
 @pytest.mark.parametrize(
@@ -306,9 +309,9 @@ def test_street_rule_does_not_eat_a_date_that_precedes_an_address():
 
 def test_scrub_description_leaves_merchant_names_that_look_like_addresses():
     # "1200 MARKET ST DELI" is a store name, not a mailing address. The
-    # classifier needs it, so scrub_description skips the address rules — while
+    # classifier needs it, so a description scrub skips the address rules — while
     # the same string inside a document body is treated as an address.
-    assert scrub_description("1200 MARKET ST DELI") == "1200 MARKET ST DELI"
+    assert scrubbed_description("1200 MARKET ST DELI") == "1200 MARKET ST DELI"
     assert scrubbed("1200 MARKET ST DELI") == "[ADDRESS] DELI"
 
 
@@ -316,7 +319,7 @@ def test_scrub_description_leaves_merchant_names_that_look_like_addresses():
 
 
 def test_report_counts_by_category():
-    _, report = scrub_text("Call 555-123-4567 or email a@b.co, acct no 1234567890")
+    _, report = for_llm("Call 555-123-4567 or email a@b.co, acct no 1234567890", "document")
     assert report.counts == {"phone": 1, "email": 1, "account": 1}
     assert report.total == 3
 
@@ -324,13 +327,13 @@ def test_report_counts_by_category():
 def test_report_does_not_count_declined_matches():
     # Both a date and a non-Luhn run are matched by a rule but declined by its
     # guard. A declined match is not a redaction.
-    _, report = scrub_text("Period 04-30-2026")
+    _, report = for_llm("Period 04-30-2026", "document")
     assert report.counts == {}
     assert report.summary() == "none"
 
 
 def test_report_summary_is_sorted_and_compact():
-    _, report = scrub_text("Call 555-123-4567 and 555-987-6543, ssn 123-45-6789")
+    _, report = for_llm("Call 555-123-4567 and 555-987-6543, ssn 123-45-6789", "document")
     assert report.summary() == "phone=2 ssn=1"
 
 
@@ -436,7 +439,7 @@ def test_labelled_id_rule_handles_the_tabular_equals_form():
 
 def test_p2p_counterparty_name_is_redacted():
     text = "XX3178 MT DDA DEBIT VENMO  Zach John New York NY CNP TX 327676"
-    result = scrub_description(text)
+    result = scrubbed_description(text)
     assert "Zach John" not in result
     assert "[NAME]" in result
     # The rail and the trailing references survive — they are what the classifier
@@ -445,7 +448,7 @@ def test_p2p_counterparty_name_is_redacted():
 
 
 def test_p2p_rule_skips_rail_protocol_words_to_find_the_name():
-    assert scrub_description("ZELLE PAYMENT FROM John Smith") == "ZELLE PAYMENT FROM [NAME]"
+    assert scrubbed_description("ZELLE PAYMENT FROM John Smith") == "ZELLE PAYMENT FROM [NAME]"
 
 
 @pytest.mark.parametrize(
@@ -456,7 +459,7 @@ def test_p2p_rule_skips_rail_protocol_words_to_find_the_name():
     ],
 )
 def test_p2p_rule_does_not_invent_a_name(text):
-    assert "[NAME]" not in scrub_description(text)
+    assert "[NAME]" not in scrubbed_description(text)
 
 
 @pytest.mark.parametrize(
@@ -471,7 +474,7 @@ def test_p2p_rule_does_not_invent_a_name(text):
 def test_merchant_descriptions_are_untouched_by_the_p2p_rule(text):
     # Merchant name and city are the classifier's main signal; only P2P rails,
     # where the "merchant" is a person, lose them.
-    assert scrub_description(text) == text
+    assert scrubbed_description(text) == text
 
 
 @pytest.mark.parametrize(
@@ -492,6 +495,95 @@ def test_scrubbing_is_idempotent(text):
 
 
 def test_empty_input():
-    assert scrub_text("") == ("", scrub_text("")[1])
-    assert scrub_text("")[1].total == 0
-    assert scrub_description("") == ""
+    assert for_llm("", "document") == ("", for_llm("", "document")[1])
+    assert for_llm("", "document")[1].total == 0
+    assert scrubbed_description("") == ""
+
+
+# ── names by position ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "name_line",
+    [
+        "JANE Q DOE",
+        "JANE Q. DOE JR.",
+        "Jane Q. Doe",
+        "JANEQUINNDOE",  # some PDFs extract the address block with no spaces
+    ],
+)
+def test_name_above_an_address_is_redacted(name_line):
+    out = scrubbed(f"{name_line}\n123 MAIN ST\nSPRINGFIELD, IL 62701")
+    assert out.splitlines()[0] == "[NAME]"
+
+
+def test_name_before_the_next_columns_label_is_redacted_and_the_label_kept():
+    # A two-column paystub puts the addressee and "Deposit Date:" on one line.
+    out = scrubbed("JANE Q DOE JR. Deposit Date: 11/19/2026\n123 MAIN ST SPRINGFIELD, IL 62701")
+    assert out.splitlines()[0] == "[NAME] Deposit Date: 11/19/2026"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "SHELLPOINT MORTGAGE SERVICING",
+        "Wal-Mart Associates, Inc.",
+        "NextDueDate 12/01/2026",
+        "Amount Due $2,313.56",
+    ],
+)
+def test_business_names_and_figures_above_an_address_are_kept(line):
+    assert scrubbed(f"{line}\n123 MAIN ST\nSPRINGFIELD, IL 62701").splitlines()[0] == line
+
+
+def test_a_name_not_above_an_address_is_left_to_the_other_rules():
+    assert scrubbed("REGULAR EARNING\nCHECK DEPOSIT") == "REGULAR EARNING\nCHECK DEPOSIT"
+
+
+def test_descriptions_skip_the_name_above_address_rule():
+    # Descriptions are single lines with no address rules, so there is no anchor.
+    assert scrubbed_description("JANE DOE") == "JANE DOE"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Borrower: JANE Q DOE", "Borrower: [NAME]"),
+        ("Co-Borrower: John Smith, Loan 12", "Co-Borrower: [NAME], Loan 12"),
+        ("Account Holder: Jane Doe  Statement Date: 11/04/2026", "Account Holder: [NAME]  Statement Date: 11/04/2026"),
+        ("Employee Name: JANE DOE Emp #: [NUM ••1234]", "Employee Name: [NAME] Emp #: [NUM ••1234]"),
+        ("Name: Jane Doe", "Name: [NAME]"),
+        ("Cardholder: JANE DOE", "Cardholder: [NAME]"),
+        ("PAY TO THE ORDER OF JANE DOE", "PAY TO THE ORDER OF [NAME]"),
+    ],
+)
+def test_labelled_names_are_redacted(text, expected):
+    assert scrubbed(text) == expected
+    assert scrubbed_description(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Address, Phone, and Name Changes",  # no colon: not a label
+        "Cardholder Agreement",
+        "Borrower: SHELLPOINT MORTGAGE SERVICING",  # a business, not a person
+        "Name: 123",
+    ],
+)
+def test_name_label_look_alikes_are_kept(text):
+    assert scrubbed(text) == text
+
+
+# ── broken mail-merge fields ────────────────────────────────────────────────
+
+
+def test_a_merge_field_with_a_value_interleaved_is_redacted():
+    # The loan number 0214563983 is scattered through the field name and spills after it.
+    # "«CorrAddress3»" goes too: a digit in a field's name is enough, and costs nothing.
+    out = scrubbed("Loan Number «L0o2a1n45ID6»39 83 «CorrAddress3»")
+    assert out == "Loan Number [FIELD] [FIELD]"
+
+
+def test_a_merge_field_without_digits_is_kept():
+    assert scrubbed("Address N«CurrentServicerFullName»") == "Address N«CurrentServicerFullName»"

@@ -8,11 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, classifier_agent
 from app.agents.models import AGENT_MODEL, AgentError, get_model
-from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
-from app.services.scrub import scrub_description
+from app.services import scrub
 
 logger = logging.getLogger(__name__)
 
@@ -163,11 +162,7 @@ def _format_txn_inputs(inputs: list[TxnInput], keep_terms: Sequence[str] = ()) -
     """
     lines = ["id | description | amount | source_account | source_type"]
     for t in inputs:
-        description = (
-            scrub_description(t.description, keep_terms=keep_terms)
-            if get_settings().scrub_before_llm
-            else t.description
-        )
+        description, _ = scrub.for_llm(t.description, "description", keep_terms=keep_terms)
         lines.append(
             f"{t.id} | {description} | {t.amount} | {t.source_account_name} | {t.source_account_type}"
         )

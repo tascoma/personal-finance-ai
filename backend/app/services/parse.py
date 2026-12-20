@@ -30,6 +30,7 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.review_queue import ReviewQueue
+from app.services import scrub
 from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
@@ -38,7 +39,6 @@ from app.services.file_readers import (
     extract_xlsx_rows,
     read_opening_balances_xlsx,
 )
-from app.services.scrub import scrub_text
 from app.services.statement_mapper import (
     csv_to_transactions_async,
     xlsx_to_transactions_async,
@@ -68,10 +68,7 @@ async def _pdf_text_for_llm(db: AsyncSession, data: bytes, name: str, doc_label:
     happens here rather than at each extractor.
     """
     text = extract_pdf_text(data, name)
-    if not get_settings().scrub_before_llm:
-        logger.warning("SCRUB_BEFORE_LLM is off — sending raw %s text to the LLM", doc_label)
-        return text
-    scrubbed, report = scrub_text(text, keep_terms=await account_keep_terms(db))
+    scrubbed, report = scrub.for_llm(text, "document", keep_terms=await account_keep_terms(db))
     logger.info("Scrubbed %s %s: %s", doc_label, name, report.summary())
     return scrubbed
 

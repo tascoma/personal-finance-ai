@@ -10,7 +10,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion, classifier_agent
-from app.core.config import get_settings
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
@@ -355,12 +354,6 @@ def test_classifier_prompt_keeps_merchant_names_and_amounts():
     assert "WAL-MART #5837  ROGERS  AR" in prompt
     assert "-160.00" in prompt
     assert "Checking" in prompt
-
-
-def test_classifier_prompt_is_raw_when_the_flag_is_off(monkeypatch):
-    monkeypatch.setattr(get_settings(), "scrub_before_llm", False)
-    prompt = classify_service._format_txn_inputs([_txn_input("VENMO  Zach John New York NY")])
-    assert "Zach John" in prompt
 
 
 async def test_classify_scrubs_the_prompt_but_stores_the_verbatim_description(
