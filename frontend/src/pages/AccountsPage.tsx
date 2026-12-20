@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchAccounts, createAccount, updateAccount } from '../api/accounts'
+import { listTerms, createTerm, deleteTerm } from '../api/terms'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
@@ -46,6 +47,20 @@ export default function AccountsPage() {
   })
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['accounts'] })
+
+  const [newTerm, setNewTerm] = useState('')
+  const [termError, setTermError] = useState<string | null>(null)
+  const { data: terms = [] } = useQuery({ queryKey: ['terms'], queryFn: listTerms })
+  const addTermMut = useMutation({
+    mutationFn: (term: string) => createTerm(term),
+    onSuccess: () => { setNewTerm(''); setTermError(null); qc.invalidateQueries({ queryKey: ['terms'] }) },
+    onError: (e: Error) => setTermError(e.message),
+  })
+  const deleteTermMut = useMutation({
+    mutationFn: (id: string) => deleteTerm(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['terms'] }),
+    onError: (e: Error) => setTermError(e.message),
+  })
 
   const createMut = useMutation({
     mutationFn: createAccount,
@@ -206,6 +221,52 @@ export default function AccountsPage() {
           </div>
         </>
       )}
+
+      <div className="card" style={{ marginTop: 24, padding: 16 }}>
+        <h2 style={{ marginTop: 0 }}>Private terms</h2>
+        <p className="muted">Names and account numbers listed here are removed before any document text is sent to the AI. Names found on your documents are added automatically.</p>
+        <form
+          className="row gap-2 mb-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (newTerm.trim()) { setTermError(null); addTermMut.mutate(newTerm.trim()) }
+          }}
+        >
+          <input
+            className="inp"
+            type="text"
+            autoComplete="off"
+            aria-label="Private term"
+            placeholder="Name or account number"
+            value={newTerm}
+            onChange={(e) => setNewTerm(e.target.value)}
+          />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={addTermMut.isPending}>Add</button>
+        </form>
+        {termError && <p className="color-red">{termError}</p>}
+        {terms.length > 0 && (
+          <div className="tbl-scroll">
+            <table className="tbl">
+              <tbody>
+                {terms.map((t) => (
+                  <tr key={t.id}>
+                    <td className="mono">{t.display}</td>
+                    <td><span className="badge muted">{t.source === 'user' ? 'Added by you' : 'Found on a document'}</span></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--red)' }}
+                        aria-label={`Delete ${t.display}`}
+                        onClick={() => deleteTermMut.mutate(t.id)}
+                      >Delete</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {modal && (
         <AccountModal

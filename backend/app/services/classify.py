@@ -12,6 +12,8 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import scrub
+from app.services import term as term_service
+from app.services.scrub import PrivateTerm
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,7 @@ async def classify_period(
 
     coa_table = _build_coa_table(all_accounts)
     keep_terms = [a.account_name for a in all_accounts if a.account_name]
+    redact_terms = await term_service.load(db)
     eligible_by_short_id: dict[str, RawTransaction] = {
         t.raw_txn_id.hex[:8]: t for t in eligible
     }
@@ -99,7 +102,7 @@ async def classify_period(
         # round trip is keyed on `id`, never on the description text.
         user_prompt = (
             f"Chart of accounts:\n{coa_table}\n\n"
-            f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms)}"
+            f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms, redact_terms)}"
         )
         try:
             result = await classifier_agent.run(user_prompt, model=get_model(AGENT_MODEL))
@@ -153,7 +156,11 @@ def _build_coa_table(accounts: Sequence[Account]) -> str:
     return "\n".join(lines)
 
 
-def _format_txn_inputs(inputs: list[TxnInput], keep_terms: Sequence[str] = ()) -> str:
+def _format_txn_inputs(
+    inputs: list[TxnInput],
+    keep_terms: Sequence[str] = (),
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> str:
     """Render the batch as a pipe table, redacting each description on the way out.
 
     Only the prompt is redacted — `raw_transactions.description` keeps the
@@ -162,7 +169,9 @@ def _format_txn_inputs(inputs: list[TxnInput], keep_terms: Sequence[str] = ()) -
     """
     lines = ["id | description | amount | source_account | source_type"]
     for t in inputs:
-        description, _ = scrub.for_llm(t.description, "description", keep_terms=keep_terms)
+        description, _ = scrub.for_llm(
+            t.description, "description", keep_terms=keep_terms, redact_terms=redact_terms
+        )
         lines.append(
             f"{t.id} | {description} | {t.amount} | {t.source_account_name} | {t.source_account_type}"
         )

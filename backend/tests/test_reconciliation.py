@@ -31,6 +31,7 @@ from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
+from app.models.term import Term
 from app.services import account_activity
 from app.services import journal as journal_service
 from app.services import period as period_service
@@ -1088,6 +1089,22 @@ async def test_ledger_text_is_scrubbed(session_factory):
     async with session_factory() as s:
         lines = await account_activity.account_ledger_lines(s, period.period_id, 100101)
     assert "123456789012" not in lines[0].description
+
+
+async def test_ledger_text_has_private_terms_removed(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    await _post_journal_lines(
+        session_factory, period, [(520101, Decimal("1"), _ZERO), (100101, _ZERO, Decimal("1"))],
+        description="Transfer from JANE DOE 1234567",
+    )
+    async with session_factory() as s:
+        s.add_all([
+            Term(term="Jane Doe", kind="name", source="user"),
+            Term(term="1234567", kind="number", source="detected"),
+        ])
+        await s.commit()
+        lines = await account_activity.account_ledger_lines(s, period.period_id, 100101)
+    assert lines[0].description == "Transfer from [NAME] [ACCT ••4567]"
 
 
 async def test_agent_loads_the_skill_and_reads_the_ledger(session_factory):

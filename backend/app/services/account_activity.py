@@ -17,6 +17,7 @@ from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
 from app.services import scrub
+from app.services import term as term_service
 
 LEDGER_LIMIT = 200
 
@@ -46,7 +47,8 @@ async def _scrub_for_account(
     # name is a keep_term: it comes from the chart of accounts, and the agent needs it.
     account = await db.get(Account, account_code)
     keep = [account.account_name] if account else []
-    return [scrub.for_llm(t, "description", keep_terms=keep)[0] for t in texts]
+    redact = await term_service.load(db)
+    return [scrub.for_llm(t, "description", keep_terms=keep, redact_terms=redact)[0] for t in texts]
 
 
 async def account_ledger_lines(

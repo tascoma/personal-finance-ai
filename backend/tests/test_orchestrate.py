@@ -21,13 +21,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.agents.models import AgentError
 from app.agents.paystub import paystub_agent
 from app.agents.router import DocumentPlan, RoutingPlan, router_agent
-from app.core.config import get_settings
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import orchestrate as orchestrate_service
 from app.services import period as period_service
+from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
@@ -387,7 +387,7 @@ async def test_orchestrate_no_pending_documents_is_noop(
 # sit. These tests need no DB — `_build_digest` only reads the file from the store.
 
 
-async def _digest_for(store, name: str, contents: str, keep_terms=()):
+async def _digest_for(store, name: str, contents: str, keep_terms=(), redact_terms=()):
     key = f"{uuid.uuid4()}/{name}"
     store.files[key] = contents.encode()
     doc = Document(
@@ -398,7 +398,7 @@ async def _digest_for(store, name: str, contents: str, keep_terms=()):
         storage_key=key,
         parse_status="pending",
     )
-    return await orchestrate_service._build_digest(doc, keep_terms)
+    return await orchestrate_service._build_digest(doc, keep_terms, redact_terms)
 
 
 async def test_csv_digest_peek_is_scrubbed(store):
@@ -425,12 +425,14 @@ async def test_csv_digest_keeps_institution_name_via_keep_terms(store):
     assert "Bank OZK Checking" in digest.content_peek
 
 
-async def test_digest_file_name_is_scrubbed_but_keeps_its_last4(store, monkeypatch):
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
+async def test_digest_file_name_is_scrubbed_but_keeps_its_last4(store):
     digest = await _digest_for(
-        store, "Anthony Scoma Credit Card - 6120.csv", "Date,Description,Amount\n1/2/26,X,1\n"
+        store,
+        "Jane Doe Credit Card - 6120.csv",
+        "Date,Description,Amount\n1/2/26,X,1\n",
+        redact_terms=[PrivateTerm("Jane Doe", "name")],
     )
-    assert "Anthony Scoma" not in digest.file_name
+    assert "Jane Doe" not in digest.file_name
     # "6120" is the account last-4 the orchestrator matches on.
     assert "6120" in digest.file_name
 
@@ -467,7 +469,7 @@ async def test_unreadable_file_error_is_scrubbed_but_stays_diagnostic(store):
     # The read-failure peek quotes the file name, so it carries exactly the PII the
     # rest of the digest is scrubbed for. It is redacted like anything else — while
     # staying readable enough to diagnose the failure.
-    digest = await _digest_for(store, "Tony Scoma Statement 1234567890.csv", "")
+    digest = await _digest_for(store, "Jane Doe Statement 1234567890.csv", "")
     assert "could not read file" in digest.content_peek
     assert "1234567890" not in digest.content_peek
     assert "1234567890" not in digest.file_name

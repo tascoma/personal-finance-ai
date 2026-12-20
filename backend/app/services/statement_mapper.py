@@ -36,7 +36,7 @@ from app.agents.schema_mapper import ResolvedColumns, schema_mapper_agent
 from app.agents.statement import ExtractedTxn
 from app.services import scrub
 from app.services.file_readers import ParseError
-from app.services.scrub import is_sensitive_column, normalize_header, redact_columns
+from app.services.scrub import PrivateTerm, is_sensitive_column, normalize_header, redact_columns
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +299,11 @@ def xlsx_to_transactions(rows: list[list[Any]]) -> list[ExtractedTxn]:
 SAMPLE_ROWS = 5
 
 
-def _build_schema_prompt(headers: Sequence[str], data_rows: Sequence[Sequence[Any]]) -> str:
+def _build_schema_prompt(
+    headers: Sequence[str],
+    data_rows: Sequence[Sequence[Any]],
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> str:
     """Header row plus a few redacted sample rows — the whole of what the agent sees.
 
     `redact_columns` masks identifier columns by header name first, then
@@ -318,7 +322,7 @@ def _build_schema_prompt(headers: Sequence[str], data_rows: Sequence[Sequence[An
         headers, list(data_rows[:SAMPLE_ROWS]), mask_bare_identifiers=True
     )
     rendered = "\n".join(" | ".join(cells) for cells in samples)
-    rendered, text_report = scrub.for_llm(rendered, "document")
+    rendered, text_report = scrub.for_llm(rendered, "document", redact_terms=redact_terms)
     logger.info(
         "Scrubbed schema-mapper samples: %s %s", column_report.summary(), text_report.summary()
     )
@@ -372,7 +376,9 @@ def _mapping_from_agent(resolved: ResolvedColumns, headers: Sequence[str]) -> Co
 
 
 async def _to_transactions_async(
-    headers: Sequence[str], data_rows: Sequence[Sequence[Any]]
+    headers: Sequence[str],
+    data_rows: Sequence[Sequence[Any]],
+    redact_terms: Sequence[PrivateTerm] = (),
 ) -> tuple[list[ExtractedTxn], bool]:
     """Resolve the layout, falling back to the agent. Returns (txns, used_llm)."""
     mapping = _resolve_columns(headers)
@@ -380,20 +386,24 @@ async def _to_transactions_async(
         return _apply_mapping(mapping, headers, data_rows), False
 
     logger.info("No deterministic column mapping for %s — asking the schema mapper", list(headers))
-    prompt = _build_schema_prompt(headers, data_rows)
+    prompt = _build_schema_prompt(headers, data_rows, redact_terms)
     resolved = (await schema_mapper_agent.run(prompt, model=get_model(AGENT_MODEL))).output
     mapping = _mapping_from_agent(resolved, headers)
     logger.info("Schema mapper resolved %s (%s)", mapping, resolved.reason)
     return _apply_mapping(mapping, headers, data_rows), True
 
 
-async def csv_to_transactions_async(rows: list[dict[str, str]]) -> tuple[list[ExtractedTxn], bool]:
+async def csv_to_transactions_async(
+    rows: list[dict[str, str]], redact_terms: Sequence[PrivateTerm] = ()
+) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No CSV rows to map")
-    return await _to_transactions_async(*_headers_and_rows(rows))
+    return await _to_transactions_async(*_headers_and_rows(rows), redact_terms)
 
 
-async def xlsx_to_transactions_async(rows: list[list[Any]]) -> tuple[list[ExtractedTxn], bool]:
+async def xlsx_to_transactions_async(
+    rows: list[list[Any]], redact_terms: Sequence[PrivateTerm] = ()
+) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No XLSX rows to map")
-    return await _to_transactions_async(*_xlsx_headers_and_rows(rows))
+    return await _to_transactions_async(*_xlsx_headers_and_rows(rows), redact_terms)

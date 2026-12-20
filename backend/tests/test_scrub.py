@@ -1,13 +1,13 @@
 """Unit tests for the deterministic PII/PCI scrubber.
 
-These are pure-function tests — no DB or fixtures needed. `pii_identity_terms`
-is a settings value, so the few tests that exercise it patch `get_settings()` directly.
+These are pure-function tests — no DB or fixtures needed. Private terms are
+passed in as `redact_terms`, the way callers load them from the `terms` table.
 """
 
 import pytest
 
-from app.core.config import get_settings
 from app.services.scrub import (
+    PrivateTerm,
     for_llm,
     is_sensitive_column,
     normalize_header,
@@ -134,47 +134,84 @@ def test_amounts_dates_and_payroll_labels_pass_through_unchanged(text):
     assert scrubbed(text) == text
 
 
-# ── identity terms ──────────────────────────────────────────────────────────
+# ── private terms ───────────────────────────────────────────────────────────
 
 
-def test_identity_terms_are_matched_literally_and_case_insensitively(monkeypatch):
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Anthony Scoma")
-    assert scrubbed("Pay to ANTHONY SCOMA only") == "Pay to [NAME] only"
+def names(*values: str) -> list[PrivateTerm]:
+    return [PrivateTerm(v, "name") for v in values]
 
 
-def test_longest_identity_term_wins(monkeypatch):
-    # "Scoma" alone would leave "Anthony [NAME]" behind.
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Scoma,Anthony Scoma")
-    assert scrubbed("Anthony Scoma") == "[NAME]"
+def test_private_names_are_matched_literally_and_case_insensitively():
+    assert scrubbed("Pay to JANE DOE only", redact_terms=names("Jane Doe")) == "Pay to [NAME] only"
 
 
-def test_identity_terms_beat_keep_terms(monkeypatch):
+def test_longest_private_name_wins():
+    # "Doe" alone would leave "Jane [NAME]" behind.
+    assert scrubbed("Jane Doe", redact_terms=names("Doe", "Jane Doe")) == "[NAME]"
+
+
+def test_private_names_beat_keep_terms():
     # An account the user named after themselves: privacy wins, and they can
     # rename the account if source-account matching suffers.
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Scoma")
-    assert scrubbed("Scoma Family Checking", keep_terms=["Scoma Family Checking"]) == (
-        "[NAME] Family Checking"
+    out = scrubbed(
+        "Doe Family Checking", keep_terms=["Doe Family Checking"], redact_terms=names("Doe")
     )
+    assert out == "[NAME] Family Checking"
 
 
-def test_empty_identity_terms_setting_is_a_no_op(monkeypatch):
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "")
-    assert scrubbed("Anthony Scoma") == "Anthony Scoma"
+def test_no_private_terms_is_a_no_op():
+    assert scrubbed("Jane Doe") == "Jane Doe"
 
 
 @pytest.mark.parametrize(
-    "raw,expected",
+    "text",
+    ["Member 1234567 transfer", "REF 123-4567", "loan 123 4567 paid"],
+)
+def test_private_numbers_are_masked_with_their_last4(text):
+    out = scrubbed(text, redact_terms=[PrivateTerm("1234567", "number")])
+    assert "[ACCT ••4567]" in out
+    assert "123" not in out.replace("••4567", "")
+
+
+@pytest.mark.parametrize("text", ["81234567", "12345678", "$1234567.00 wire", "1234567.89"])
+def test_private_numbers_never_bite_into_a_longer_number(text):
+    assert scrubbed(text, redact_terms=[PrivateTerm("1234567", "number")]) == text
+
+
+def test_private_numbers_apply_to_descriptions_too():
+    out = scrubbed_description("XFER TO 1234567", redact_terms=[PrivateTerm("1234567", "number")])
+    assert out == "XFER TO [ACCT ••4567]"
+
+
+# ── what the rules detect ───────────────────────────────────────────────────
+
+
+def test_detected_values_are_reported_but_never_summarized():
+    _, report = for_llm(
+        "JANE Q DOE\n123 MAIN ST\nSPRINGFIELD, IL 62701\nMember # 1234567", "document"
+    )
+    assert report.detected == {PrivateTerm("JANE Q DOE", "name"), PrivateTerm("1234567", "number")}
+    assert "DOE" not in report.summary()
+    assert "1234567" not in report.summary()
+    assert "DOE" not in repr(report)
+
+
+def test_labelled_names_are_detected_without_trailing_punctuation():
+    _, report = for_llm("Borrower: JANE DOE JR.", "description")
+    assert report.detected == {PrivateTerm("JANE DOE JR", "name")}
+
+
+@pytest.mark.parametrize(
+    "text",
     [
-        ("", []),
-        ("  ", []),
-        ("A", ["A"]),
-        ("A,B", ["A", "B"]),
-        (" A , , B ", ["A", "B"]),
+        "Account Number 123456789",  # 9+ digits: the long-number rule catches it anyway
+        "Account Number XXXXXX1234",  # already masked on the statement
+        "Card ending 1234",  # a last-4 isn't secret, and 4 digits are too common
     ],
 )
-def test_identity_term_list_parsing(monkeypatch, raw, expected):
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", raw)
-    assert get_settings().pii_identity_term_list == expected
+def test_long_masked_and_last4_numbers_are_not_detected(text):
+    _, report = for_llm(text, "document")
+    assert not report.detected
 
 
 # ── keep_terms ──────────────────────────────────────────────────────────────
@@ -264,17 +301,15 @@ def test_glued_identifier_is_not_mistaken_for_an_account_number():
     assert "S37THST" not in out
 
 
-def test_identity_terms_match_across_stripped_whitespace(monkeypatch):
-    # A configured "Michael Anthony" has to match a PDF that extracted as
-    # "MICHAELANTHONY", so whitespace inside a term is treated as optional.
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Michael Anthony")
-    assert scrubbed("MICHAELANTHONYSCOMA") == "[NAME]SCOMA"
+def test_private_names_match_across_stripped_whitespace():
+    # A term "Jane Quinn" has to match a PDF that extracted as "JANEQUINN",
+    # so whitespace inside a term is treated as optional.
+    assert scrubbed("JANEQUINNDOE", redact_terms=names("Jane Quinn")) == "[NAME]DOE"
 
 
-def test_adjacent_name_placeholders_collapse(monkeypatch):
-    monkeypatch.setattr(get_settings(), "pii_identity_terms", "Michael Anthony,Scoma")
-    assert scrubbed("MICHAELANTHONYSCOMA") == "[NAME]"
-    assert scrubbed("Michael Anthony Scoma") == "[NAME]"
+def test_adjacent_name_placeholders_collapse():
+    assert scrubbed("JANEQUINNDOE", redact_terms=names("Jane Quinn", "Doe")) == "[NAME]"
+    assert scrubbed("Jane Quinn Doe", redact_terms=names("Jane Quinn", "Doe")) == "[NAME]"
 
 
 def test_unit_number_is_redacted_without_a_trailing_city():

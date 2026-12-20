@@ -24,9 +24,8 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal
-
-from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -248,11 +247,27 @@ _LABELLED_NAME_RE = re.compile(
 _MERGE_FIELD_RE = re.compile(r"«[^»\n]*\d[^»\n]*»(?:[ \t]*\d+)*")
 
 
+@dataclass(frozen=True, slots=True)
+class PrivateTerm:
+    """A value redacted wherever it appears: a ``name`` becomes ``[NAME]``, a
+    ``number`` (digits only) becomes ``[ACCT ••1234]``."""
+
+    value: str
+    kind: Literal["name", "number"]
+
+
 @dataclass(slots=True)
 class ScrubReport:
-    """How many redactions fired, by category. Safe to log — counts only."""
+    """How many redactions fired, by category. Safe to log — counts only.
+
+    `detected` holds the values the positional rules were sure of (a labelled
+    name, the name above an address, a short labelled account number), so the
+    caller can save them as private terms. It is personal data: kept out of
+    `summary()` and `repr`, never logged.
+    """
 
     counts: dict[str, int] = field(default_factory=dict)
+    detected: set[PrivateTerm] = field(default_factory=set, repr=False)
 
     @property
     def total(self) -> int:
@@ -268,7 +283,13 @@ class ScrubReport:
 # ── public API ──────────────────────────────────────────────────────────────
 
 
-def for_llm(text: str, kind: Kind, *, keep_terms: Sequence[str] = ()) -> tuple[str, ScrubReport]:
+def for_llm(
+    text: str,
+    kind: Kind,
+    *,
+    keep_terms: Sequence[str] = (),
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> tuple[str, ScrubReport]:
     """Redact text on its way to a model. The only way text reaches one.
 
     - ``document``: a document's text, a router peek or rendered table samples.
@@ -281,9 +302,15 @@ def for_llm(text: str, kind: Kind, *, keep_terms: Sequence[str] = ()) -> tuple[s
     Tables have their identifier columns masked by `redact_columns` first, then
     their rendered text goes through here as a ``document``.
 
-    Returns the scrubbed text and a count-only report.
+    `keep_terms` (account names) survive every rule; `redact_terms` (the
+    private terms list) are removed first, and win over a keep term that
+    contains one. Callers load both: this module has no database.
+
+    Returns the scrubbed text and a report of counts and detected values.
     """
-    return _scrub(text, keep_terms=keep_terms, addresses=kind == "document")
+    return _scrub(
+        text, keep_terms=keep_terms, redact_terms=redact_terms, addresses=kind == "document"
+    )
 
 
 def last4(value: str) -> str:
@@ -371,15 +398,28 @@ def redact_columns(
 # ── rule engine ─────────────────────────────────────────────────────────────
 
 
-def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[str, ScrubReport]:
+def _scrub(
+    text: str,
+    *,
+    keep_terms: Sequence[str],
+    redact_terms: Sequence[PrivateTerm],
+    addresses: bool,
+) -> tuple[str, ScrubReport]:
     report = ScrubReport()
     if not text:
         return text, report
 
-    # Identity terms run before keep_terms are parked, so a configured name wins
-    # over an account name that happens to contain it ("Scoma Family Checking").
+    # Private terms run before keep_terms are parked, so a private name wins
+    # over an account name that happens to contain it ("Doe Family Checking").
     # Privacy beats source-account matching; the account can be renamed.
-    working = _apply_identity_terms(text, get_settings().pii_identity_term_list, report)
+    # Numbers go before every digit rule, so a short account number is masked
+    # the same way wherever it appears.
+    working = _apply_private_names(
+        text, [t.value for t in redact_terms if t.kind == "name"], report
+    )
+    working = _apply_private_numbers(
+        working, [t.value for t in redact_terms if t.kind == "number"], report
+    )
 
     working, parked = _park_keep_terms(working, keep_terms)
 
@@ -388,11 +428,15 @@ def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[st
     # number and a ZIP+4 are both just long digit runs until proven otherwise.
     working = _sub_literal(_SSN_RE, "[SSN]", working, report, "ssn")
     working = _sub_callback(_PAN_RE, _replace_pan, working, report, "card")
-    working = _sub_callback(_LABELLED_ID_RE, _replace_labelled_id, working, report, "account")
+    working = _sub_callback(
+        _LABELLED_ID_RE, partial(_replace_labelled_id, report=report), working, report, "account"
+    )
     working = _sub_callback(
         _P2P_COUNTERPARTY_RE, _replace_p2p_counterparty, working, report, "counterparty"
     )
-    working = _sub_callback(_LABELLED_NAME_RE, _replace_labelled_name, working, report, "name")
+    working = _sub_callback(
+        _LABELLED_NAME_RE, partial(_replace_labelled_name, report=report), working, report, "name"
+    )
     working = _sub_literal(_EMAIL_RE, "[EMAIL]", working, report, "email")
     working = _sub_literal(_PHONE_RE, "[PHONE]", working, report, "phone")
 
@@ -414,24 +458,36 @@ def _scrub(text: str, *, keep_terms: Sequence[str], addresses: bool) -> tuple[st
     return _restore_keep_terms(working, parked), report
 
 
-def _apply_identity_terms(text: str, terms: Sequence[str], report: ScrubReport) -> str:
-    """Redact configured identity strings — names and street addresses.
+def _apply_private_names(text: str, terms: Sequence[str], report: ScrubReport) -> str:
+    """Redact private names and street addresses, matched literally.
 
-    Regexes can find structured identifiers; a person's name has no structure,
-    so it is matched literally from settings. Longest first, so "Anthony Scoma"
-    is replaced as one unit instead of leaving "Anthony " beside a "[NAME]".
+    Longest first, so "Jane Doe" is replaced as one unit instead of leaving
+    "Jane " beside a "[NAME]".
 
     Whitespace inside a term is treated as optional, because some PDFs extract
-    with the spaces stripped — a configured "Michael Anthony" has to match
-    "MICHAELANTHONY" too.
+    with the spaces stripped — a term "Jane Quinn" has to match "JANEQUINN" too.
     """
     for term in sorted({t for t in terms if t}, key=len, reverse=True):
         pattern = r"\s*".join(re.escape(token) for token in term.split())
         text, hits = re.subn(pattern, "[NAME]", text, flags=re.IGNORECASE)
         if hits:
             report.counts["identity"] = report.counts.get("identity", 0) + hits
-    # Adjacent terms ("Michael Anthony" then "Scoma") leave "[NAME][NAME]".
+    # Adjacent terms ("Jane Quinn" then "Doe") leave "[NAME][NAME]".
     return re.sub(r"\[NAME\](?:[ \t]*\[NAME\])+", "[NAME]", text)
+
+
+def _apply_private_numbers(text: str, numbers: Sequence[str], report: ScrubReport) -> str:
+    """Redact private account, member and loan numbers, keeping the last 4.
+
+    The digits may be split by single spaces or dashes ("123-4567"), but never
+    sit inside a longer number or an amount ("$1234567.00", "1234567.89").
+    """
+    for digits in sorted({n for n in numbers if n}, key=len, reverse=True):
+        pattern = r"(?<![\d$])(?<!\d[.,])" + r"[ -]?".join(digits) + r"(?![.,]?\d)"
+        text, hits = re.subn(pattern, f"[ACCT {last4(digits)}]", text)
+        if hits:
+            report.counts["identity"] = report.counts.get("identity", 0) + hits
+    return text
 
 
 def _park_keep_terms(text: str, keep_terms: Sequence[str]) -> tuple[str, list[str]]:
@@ -494,7 +550,7 @@ def _replace_pan(match: re.Match[str]) -> str:
     return f"[CARD {last4(raw)}]" if _luhn_ok(raw) else raw
 
 
-def _replace_labelled_id(match: re.Match[str]) -> str:
+def _replace_labelled_id(match: re.Match[str], report: ScrubReport) -> str:
     """Keep the label and qualifier, mask the value.
 
     The label matters — the orchestrator reads "Account Number ••7890" as an
@@ -503,8 +559,14 @@ def _replace_labelled_id(match: re.Match[str]) -> str:
     label, qualifier, separator, value = match.groups()
     # Already masked by an earlier rule (or by a previous scrub of the same
     # text): leave it alone so scrubbing stays idempotent.
-    if MASK in value or len(re.sub(r"\D", "", value)) < 4:
+    digits = re.sub(r"\D", "", value)
+    if MASK in value or len(digits) < 4:
         return match.group(0)
+    # A short number in full (no masking X's) is worth catching everywhere: unlabelled,
+    # nothing else would find it. 9+ digits are caught by the long-number rule anyway,
+    # and under 6 is a last-4 or too likely to be a year or an amount.
+    if 6 <= len(digits) <= 8 and re.fullmatch(r"[\d -]+", value):
+        report.detected.add(PrivateTerm(digits, "number"))
     return f"{label}{qualifier or ''}{separator or ' '}[ACCT {last4(value)}]"
 
 
@@ -522,12 +584,17 @@ def _replace_p2p_counterparty(match: re.Match[str]) -> str:
     return f"{prefix} [NAME]"
 
 
-def _replace_labelled_name(match: re.Match[str]) -> str:
+def _replace_labelled_name(match: re.Match[str], report: ScrubReport) -> str:
     """Keep the label, mask the name: "Borrower: [NAME]"."""
     label, name = match.groups()
     if _is_business(name):
         return match.group(0)
+    report.detected.add(PrivateTerm(_clean_name(name), "name"))
     return f"{label.rstrip()} [NAME]"
+
+
+def _clean_name(name: str) -> str:
+    return name.strip().rstrip(".,")
 
 
 def _is_business(name: str) -> bool:
@@ -551,8 +618,10 @@ def _redact_name_above_address(text: str, report: ScrubReport) -> str:
             if _is_business(line):
                 continue
             lines[i] = "[NAME]"
+            report.detected.add(PrivateTerm(_clean_name(line), "name"))
         elif (m := _NAME_BEFORE_LABEL_RE.match(line)) and not _is_business(m.group(2)):
             lines[i] = f"{m.group(1)}[NAME]{line[m.end():]}"
+            report.detected.add(PrivateTerm(_clean_name(m.group(2)), "name"))
         else:
             continue
         report.counts["name"] = report.counts.get("name", 0) + 1
@@ -562,6 +631,12 @@ def _redact_name_above_address(text: str, report: ScrubReport) -> str:
 def _replace_long_number(match: re.Match[str]) -> str:
     raw = match.group(0)
     return raw if _DATE_LIKE_RE.match(raw) else f"[NUM {last4(raw)}]"
+
+
+def is_card_number(value: str) -> bool:
+    """True for 13–19 digits that pass Luhn: a real card number."""
+    digits = re.sub(r"\D", "", value)
+    return 13 <= len(digits) <= 19 and _luhn_ok(digits)
 
 
 def _luhn_ok(value: str) -> bool:

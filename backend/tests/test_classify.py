@@ -18,6 +18,7 @@ from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import period as period_service
+from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
@@ -346,6 +347,16 @@ def test_classifier_prompt_redacts_account_numbers():
     prompt = classify_service._format_txn_inputs([_txn_input("ACH XFER ACCT 1234567890")])
     assert "1234567890" not in prompt
     assert "••7890" in prompt
+
+
+def test_classifier_prompt_has_private_terms_removed():
+    prompt = classify_service._format_txn_inputs(
+        [_txn_input("ZELLE TO JANE DOE 1234567")],
+        redact_terms=[PrivateTerm("Jane Doe", "name"), PrivateTerm("1234567", "number")],
+    )
+    assert "JANE DOE" not in prompt
+    assert "1234567" not in prompt
+    assert "[ACCT ••4567]" in prompt
 
 
 def test_classifier_prompt_keeps_merchant_names_and_amounts():

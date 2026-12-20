@@ -23,6 +23,7 @@ from app.routes import (
     reconciliation,
     search,
     statements,
+    terms,
     transactions,
 )
 from app.services.storage import client as storage_client
@@ -65,6 +66,7 @@ api.include_router(health.router)
 api.include_router(device_tokens.router)
 api.include_router(dashboard.router)
 api.include_router(accounts.router)
+api.include_router(terms.router)
 api.include_router(ledger.router)
 api.include_router(statements.router)
 api.include_router(periods.router)

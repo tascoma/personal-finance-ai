@@ -38,6 +38,7 @@ from app.schemas.orchestrate import OrchestrationResult
 from app.services import classify as classify_service
 from app.services import parse as parse_service
 from app.services import scrub
+from app.services import term as term_service
 from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
@@ -45,7 +46,7 @@ from app.services.file_readers import (
     extract_pdf_text,
     extract_xlsx_rows,
 )
-from app.services.scrub import redact_columns
+from app.services.scrub import PrivateTerm, redact_columns
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,11 @@ PDF_PEEK_CHARS = 2500
 TABULAR_PEEK_ROWS = 15
 
 
-async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> DocumentDigest:
+async def _build_digest(
+    document: Document,
+    keep_terms: Sequence[str] = (),
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> DocumentDigest:
     """Read a small content peek from storage for the router's routing decision.
 
     The peek is the highest-PII payload in the pipeline — the top of a statement
@@ -133,10 +138,12 @@ async def _build_digest(document: Document, keep_terms: Sequence[str] = ()) -> D
     # The read-failure path is scrubbed too: a ParseError message quotes the
     # file name, and an upload called "Jane Doe Statement 1234567890.pdf"
     # would otherwise reach the prompt twice over.
-    peek, report = scrub.for_llm(peek, "document", keep_terms=keep_terms)
+    peek, report = scrub.for_llm(peek, "document", keep_terms=keep_terms, redact_terms=redact_terms)
     # A filename like "Jane Doe Statement.pdf" leaks through the digest too,
     # while "Credit Card - 6120_04-01-2026.csv" keeps its useful last-4.
-    file_name, _ = scrub.for_llm(document.file_name, "description", keep_terms=keep_terms)
+    file_name, _ = scrub.for_llm(
+        document.file_name, "description", keep_terms=keep_terms, redact_terms=redact_terms
+    )
     logger.info(
         "Scrubbed digest peek for document %s: %s",
         document.document_id,
@@ -235,7 +242,8 @@ async def orchestrate_parse_stream(
     # institution or product name is never redacted out of a digest peek.
     account_choices, accounts_by_code = await _load_account_choices(db)
     keep_terms = [c.account_name for c in account_choices]
-    digests = [await _build_digest(d, keep_terms) for d in pending]
+    redact_terms = await term_service.load(db)
+    digests = [await _build_digest(d, keep_terms, redact_terms) for d in pending]
 
     logger.info(
         "Calling router for period %s with %d pending docs and %d active accounts",

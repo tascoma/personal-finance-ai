@@ -31,6 +31,7 @@ from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.review_queue import ReviewQueue
 from app.services import scrub
+from app.services import term as term_service
 from app.services.document import read_file
 from app.services.file_readers import (
     ParseError,
@@ -68,7 +69,13 @@ async def _pdf_text_for_llm(db: AsyncSession, data: bytes, name: str, doc_label:
     happens here rather than at each extractor.
     """
     text = extract_pdf_text(data, name)
-    scrubbed, report = scrub.for_llm(text, "document", keep_terms=await account_keep_terms(db))
+    keep = await account_keep_terms(db)
+    scrubbed, report = scrub.for_llm(
+        text, "document", keep_terms=keep, redact_terms=await term_service.load(db)
+    )
+    # The rules found a name or a short account number they were sure of: save it,
+    # so it's caught everywhere from now on, unlabelled mentions included.
+    await term_service.learn(db, report.detected, keep)
     logger.info("Scrubbed %s %s: %s", doc_label, name, report.summary())
     return scrubbed
 
@@ -312,14 +319,18 @@ async def _extract_transactions(
     if extension == ".csv":
         logger.debug("Parsing CSV statement: %s", name)
         rows = extract_csv_rows(data, name)
-        txns, used_llm = await csv_to_transactions_async(rows)
+        txns, used_llm = await csv_to_transactions_async(
+            rows, redact_terms=await term_service.load(db)
+        )
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
         return prepared, AGENT_MODEL if used_llm else None
 
     if extension == ".xlsx":
         logger.debug("Parsing XLSX statement: %s", name)
         rows_x = extract_xlsx_rows(data, name)
-        txns, used_llm = await xlsx_to_transactions_async(rows_x)
+        txns, used_llm = await xlsx_to_transactions_async(
+            rows_x, redact_terms=await term_service.load(db)
+        )
         prepared = await _prepare_statement_txns(db, txns, document.source_account_code)
         return prepared, AGENT_MODEL if used_llm else None
 
