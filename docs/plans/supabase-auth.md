@@ -1,6 +1,6 @@
 # Supabase Auth
 
-**Status:** in progress. Backend and web merged in PR #50 and live on staging; iOS merged in PR #52; the prod user is added. The prod release is left.
+**Status:** done. Released to staging (PR #50, iOS PR #52) and to prod on 2026-12-19 (PR #53 and the Blueprint sync of `6d22c18`).
 
 ## Goal
 
@@ -24,11 +24,12 @@ Users sign in through Supabase Auth on the web and on iOS, as in webapp. The bac
 2. [x] **Backend:** `services/auth.py`, `dependencies/auth.py`, every route on `CurrentUserId`, the `/api` prefix, a migration that drops `users` and the `device_tokens` foreign key, and the removals above. Tests sign tokens with a test ES256 key, as in webapp's `test_auth.py`.
 3. [x] **Web:** `@supabase/supabase-js`, `Login`, `AuthGate`, the client change, and Vitest tests with `src/api/supabase.ts` mocked. Add `frontend/.env.example` (copied from webapp's) and a local `frontend/.env.local`, which `*.local` already keeps out of git.
 4. [x] **iOS:** package, `AuthModel`, `APIClient`, the xcconfig values, and `/api` paths. `xcodebuild test` passes (2026-12-19, with new `EndpointTests` for the `/api` paths); the Staging build launches to the login screen. `AuthStore`, `TokenRefresher`, `TokenResponse` and `User` are gone. `AuthModel` lives in `Core/Auth` and also carries the Face ID opt-in flag and the email for the menu. Signing in and loading the dashboard worked in the simulator (Debug build: local backend, staging Supabase; 2026-12-19).
-5. [ ] **Render:** `SUPABASE_URL` on both backends, `VITE_SUPABASE_*` on both frontends, and remove `SECRET_KEY`, `ALLOWED_ORIGINS`. Update the frontends' `/api/*` rewrite and `healthCheckPath`. `render.yaml` already has these (and no `--workers 1`). On staging, `VITE_SUPABASE_*` and the `/api/health` check are set (2026-12-19); prod and the staging start command are left.
-6. [ ] **Release:** staging first, with a new TestFlight/Staging build. Then prod: backend, frontend, then the iOS Release build. The old iOS build stops working when the prod backend changes, so ship them together.
+5. [x] **Render:** `SUPABASE_URL` on both backends, `VITE_SUPABASE_*` on both frontends, and remove `SECRET_KEY`, `ALLOWED_ORIGINS`. Update the frontends' `/api/*` rewrite and `healthCheckPath`. `render.yaml` already has these (and no `--workers 1`). On staging, `VITE_SUPABASE_*` and the `/api/health` check are set (2026-12-19); prod's `VITE_SUPABASE_*` were saved before the release, and the rest switched in PR #53.
+6. [x] **Release:** staging first, with a new TestFlight/Staging build. Then prod: backend, frontend, then the iOS Release build. The old iOS build stops working when the prod backend changes, so ship them together.
    - Prod's settings switch in `render.yaml` (branch `chore/prod-auth-release`): build `--no-dev`, start without `--workers 1`, health check `/api/health`, `npm ci` for the frontend, and the four plain variables. Merging and approving the Blueprint sync deploys `main` to both prod services. The health check moves in the same sync, not after: the new code serves only `/api/health`, so a deploy checked on `/health` would fail.
    - Before the sync: `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` saved on the prod frontend without a deploy (they're read at build time). Prod backend already has `SUPABASE_URL` and no `SECRET_KEY` or `ALLOWED_ORIGINS`.
    - The pre-deploy migration `b8f5f7e74f0d` drops `users` and clears `device_tokens`; the iOS app registers again after signing in.
+   - Done 2026-12-19: both prod services live on `6d22c18` about 90 seconds after approval; `/api/health` 200, `/api/*` without a token 401, the web build carries the prod project, prod at `b8f5f7e74f0d`. Signing in worked on the prod web app and on the iPhone Release build.
 
 ## Done when
 

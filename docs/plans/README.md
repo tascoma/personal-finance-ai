@@ -5,10 +5,10 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | Plan | Status |
 |---|---|
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
-| [Render services](render-services.md) | In progress (Blueprint adopted; prod settings at the auth release, iOS builds left) |
+| [Render services](render-services.md) | Done (prod switched at the auth release, 2026-12-19) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
 | [Document storage](document-storage.md) | In progress (deployed; staging check left) |
-| [Supabase Auth](supabase-auth.md) | In progress (staging done, iOS merged in PR #52, prod user added; the prod release is left) |
+| [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
 
@@ -30,11 +30,11 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
 - [x] Migrations on deploy: prod pre-deploy command, staging build command
 - [x] Staging backend: start command and `/api/health`
-- [ ] Prod backend, at the auth release: build `--no-dev`, start without `--workers 1`, `/api/health` (in `render.yaml` on `chore/prod-auth-release`)
+- [x] Prod backend, at the auth release: build `--no-dev`, start without `--workers 1`, `/api/health` (PR #53)
 - [x] Prod backend and frontend: auto-deploy off
 - [x] Staging: deploy after CI passes
-- [ ] Prod frontend build command `npm ci && npm run build`, at the auth release (in `render.yaml` on `chore/prod-auth-release`)
-- [ ] iOS: new Staging and Release builds against the new URLs
+- [x] Prod frontend build command `npm ci && npm run build`, at the auth release (PR #53)
+- [x] iOS: new Staging and Release builds against the new URLs (Release on the phone, Staging on the simulator)
 
 **Environments** ([plan](environments.md))
 - [x] Local Postgres 18: `finance` (migrated, seeded) and `finance_test`
@@ -67,8 +67,8 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] iOS: `supabase-swift`, `AuthModel`, `/api` paths
 - [x] iOS: sign in and load the dashboard (simulator, Debug build: local backend, staging Supabase; 2026-12-19)
 - [x] Render staging: `VITE_SUPABASE_*` on the frontend, health check `/api/health`
-- [ ] Render prod: `VITE_SUPABASE_*` on the frontend, health check `/api/health`; both backends: drop `--workers 1`
-- [ ] Release staging, then prod with a new iOS build
+- [x] Render prod: `VITE_SUPABASE_*` on the frontend, health check `/api/health`; both backends: drop `--workers 1`
+- [x] Release staging, then prod with a new iOS build (2026-12-19)
 
 **Not planned yet**
 - [ ] Frontend toolchain: Vite 8, Vitest 5, oxlint in place of ESLint (in a local stash)
