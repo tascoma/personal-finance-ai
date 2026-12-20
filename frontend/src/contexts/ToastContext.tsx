@@ -1,29 +1,13 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Banner from '../components/Banner'
-
-type ToastVariant = 'green' | 'red' | 'amber'
+import { ToastContext, type ToastApi, type ToastVariant } from './useToast'
 
 interface Toast {
   id: number
   variant: ToastVariant
   message: string
 }
-
-interface ToastApi {
-  success: (message: string) => void
-  error: (message: string) => void
-  info: (message: string) => void
-}
-
-const ToastContext = createContext<ToastApi | null>(null)
 
 const AUTO_DISMISS_MS = 4000
 
@@ -44,14 +28,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [dismiss],
   )
 
-  const api = useRef<ToastApi>({
-    success: (m) => push('green', m),
-    error: (m) => push('red', m),
-    info: (m) => push('amber', m),
-  })
+  const api = useMemo<ToastApi>(
+    () => ({
+      success: (m) => push('green', m),
+      error: (m) => push('red', m),
+      info: (m) => push('amber', m),
+    }),
+    [push],
+  )
 
   return (
-    <ToastContext.Provider value={api.current}>
+    <ToastContext.Provider value={api}>
       {children}
       {createPortal(
         <div className="toast-stack">
@@ -65,10 +52,4 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       )}
     </ToastContext.Provider>
   )
-}
-
-export function useToast(): ToastApi {
-  const ctx = useContext(ToastContext)
-  if (!ctx) throw new Error('useToast must be used within a ToastProvider')
-  return ctx
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useState, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { fetchLedger } from '../api/ledger'
 import Layout from '../components/Layout'
@@ -20,11 +20,8 @@ export default function LedgerPage() {
   const toggle = (id: string) => setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }))
 
   const [searchParams, setSearchParams] = useSearchParams()
-  const [filter, setFilter] = useState(searchParams.get('q') ?? '')
-  // Keep the box in sync when arriving via a ?q= link (e.g. from global search).
-  useEffect(() => {
-    setFilter(searchParams.get('q') ?? '')
-  }, [searchParams])
+  // The filter lives in ?q=, so links from global search fill the box.
+  const filter = searchParams.get('q') ?? ''
 
   const term = filter.trim().toLowerCase()
   const accounts = data?.accounts_by_code ?? {}
@@ -83,7 +80,6 @@ export default function LedgerPage() {
             value={filter}
             onChange={(e) => {
               const v = e.target.value
-              setFilter(v)
               setSearchParams(v ? { q: v } : {}, { replace: true })
             }}
           />
@@ -96,7 +92,7 @@ export default function LedgerPage() {
             <button
               className="icon-btn"
               aria-label="Clear filter"
-              onClick={() => { setFilter(''); setSearchParams({}, { replace: true }) }}
+              onClick={() => setSearchParams({}, { replace: true })}
             >
               <SvgIcon name="x" size={14} />
             </button>

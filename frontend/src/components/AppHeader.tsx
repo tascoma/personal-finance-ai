@@ -1,10 +1,10 @@
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { useEffect, useState } from 'react'
 import SvgIcon from './SvgIcon'
 import SearchPalette from './SearchPalette'
 import UserAvatar from './UserAvatar'
 import BrandMark from './BrandMark'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/useAuth'
 import type { Period } from '../types'
 import { fmtPeriod } from '../utils/format'
 

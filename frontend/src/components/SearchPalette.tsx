@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import SvgIcon from './SvgIcon'
 import { searchGlobal, type SearchHit } from '../api/search'
@@ -75,13 +75,11 @@ export default function SearchPalette({ onClose }: Props) {
   }, [query, data])
 
   // Keep the highlighted row valid and visible as results change.
-  useEffect(() => {
-    setActive((i) => (i >= items.length ? 0 : i))
-  }, [items.length])
+  const current = active < items.length ? active : 0
 
   useEffect(() => {
-    rowRefs.current[active]?.scrollIntoView({ block: 'nearest' })
-  }, [active])
+    rowRefs.current[current]?.scrollIntoView({ block: 'nearest' })
+  }, [current])
 
   function activate(item: PaletteItem | undefined) {
     if (!item) return
@@ -92,13 +90,13 @@ export default function SearchPalette({ onClose }: Props) {
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActive((i) => Math.min(i + 1, items.length - 1))
+      setActive(Math.min(current + 1, items.length - 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActive((i) => Math.max(i - 1, 0))
+      setActive(Math.max(current - 1, 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      activate(items[active])
+      activate(items[current])
     } else if (e.key === 'Escape') {
       e.preventDefault()
       onClose()
@@ -106,8 +104,6 @@ export default function SearchPalette({ onClose }: Props) {
   }
 
   const showEmpty = query.trim().length > 0 && !isFetching && items.length === 0
-
-  let lastGroup = ''
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -127,14 +123,13 @@ export default function SearchPalette({ onClose }: Props) {
 
         <div className="palette-results">
           {items.map((item, i) => {
-            const header = item.group !== lastGroup ? item.group : null
-            lastGroup = item.group
+            const header = item.group !== items[i - 1]?.group ? item.group : null
             return (
               <div key={item.key}>
                 {header && <div className="palette-group">{header}</div>}
                 <button
                   ref={(el) => { rowRefs.current[i] = el }}
-                  className={`palette-row${i === active ? ' is-active' : ''}`}
+                  className={`palette-row${i === current ? ' is-active' : ''}`}
                   onMouseEnter={() => setActive(i)}
                   onClick={() => activate(item)}
                 >

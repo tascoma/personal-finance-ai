@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import type { Period, PeriodStatus } from '../types'
 import SvgIcon from './SvgIcon'
 

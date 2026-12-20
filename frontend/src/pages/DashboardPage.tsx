@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { fetchDashboard } from '../api/dashboard'
 import { fetchPeriods } from '../api/periods'

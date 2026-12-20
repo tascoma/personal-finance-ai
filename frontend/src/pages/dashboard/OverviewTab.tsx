@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { Chart } from 'chart.js'
 import EmptyState from '../../components/EmptyState'
 import SvgIcon from '../../components/SvgIcon'
@@ -26,6 +26,7 @@ function accountLimit(name: string): number {
 
 export default function OverviewTab({ data, scopeLabel }: DashboardTabProps) {
   const ieRef = useRef<HTMLCanvasElement>(null)
+  const [monthsElapsed] = useState(() => new Date().getMonth() + 1)
 
   useEffect(() => {
     if (!ieRef.current || !data.period_bars.length) return
@@ -70,7 +71,7 @@ export default function OverviewTab({ data, scopeLabel }: DashboardTabProps) {
   const retirementTotal = retirementContribs.reduce((s, c) => s + Math.max(0, parseFloat(c.amount)), 0)
   const retirementPct = (retirementTotal / CONTRIB_LIMIT_TOTAL) * 100
   // Pace check: contributions should be ~(months elapsed / 12) of the annual limit by now.
-  const expectedRetirementPct = (new Date().getMonth() + 1) / 12 * 100
+  const expectedRetirementPct = monthsElapsed / 12 * 100
   const retirementOnTrack = retirementPct >= expectedRetirementPct
 
   return (
