@@ -6,7 +6,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 |---|---|
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
 | [Render services](render-services.md) | Done (prod switched at the auth release, 2026-12-19) |
-| [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
+| [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | In progress (deployed; staging check left) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
 
@@ -46,7 +46,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Copy prod's data into the staging project
 - [x] Both backends on the session pooler (port 5432); drop `statement_cache_size=0`
 - [x] Prod migrated to head (deploy of `4a9ad57`, 2026-12-19)
-- [ ] Delete the Supabase `stage` branch and its references
+- [x] Delete the Supabase `stage` branch and its references (2026-12-19)
 
 **Document storage** ([plan](document-storage.md))
 - [x] Bucket and S3 keys in staging and prod
