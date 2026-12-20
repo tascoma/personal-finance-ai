@@ -10,6 +10,7 @@ as a bookkeeping error.
 
 import logging
 import uuid
+from collections.abc import Collection
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -204,6 +205,37 @@ async def run_reconciliation(
         period_id, reconciled, len(recon_rows),
     )
     return recon_rows, balances
+
+
+async def market_entries(
+    db: AsyncSession, period_id: uuid.UUID, codes: Collection[int]
+) -> dict[int, list[tuple[uuid.UUID, Decimal]]]:
+    """This month's market adjustments on each account in `codes`.
+
+    A market adjustment is an adjusting entry with two lines, one on the account and
+    one on unrealized G/L (410103), whether `post_unrealized_gl` or a person posted it.
+    Each comes back as (entry id, its change to the account: debit minus credit).
+    """
+    entry_ids = list(await db.scalars(
+        select(JournalEntry.entry_id).where(
+            JournalEntry.period_id == period_id, JournalEntry.is_adjusting.is_(True)
+        )
+    ))
+    if not entry_ids or not codes:
+        return {}
+    lines_by_entry: dict[uuid.UUID, list[JournalLine]] = {}
+    for line in await db.scalars(select(JournalLine).where(JournalLine.entry_id.in_(entry_ids))):
+        lines_by_entry.setdefault(line.entry_id, []).append(line)
+    found: dict[int, list[tuple[uuid.UUID, Decimal]]] = {}
+    for entry_id, lines in lines_by_entry.items():
+        if len(lines) != 2 or UNREALIZED_GL_ACCOUNT not in {ln.account_code for ln in lines}:
+            continue
+        [other] = [ln for ln in lines if ln.account_code != UNREALIZED_GL_ACCOUNT] or [None]
+        if other is not None and other.account_code in codes:
+            found.setdefault(other.account_code, []).append(
+                (entry_id, other.debit_amount - other.credit_amount)
+            )
+    return found
 
 
 async def post_unrealized_gl(db: AsyncSession, period: Period, recon_row: Reconciliation) -> None:

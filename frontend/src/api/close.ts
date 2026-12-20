@@ -24,6 +24,11 @@ export function closeReconcile(periodId: string): Promise<CloseState> {
   return post<CloseState>(`/periods/${periodId}/close/reconcile`)
 }
 
+/** Post the market adjustments the user approved. */
+export function closeMarketAdjustments(periodId: string, accountCodes: number[]): Promise<CloseState> {
+  return post<CloseState>(`/periods/${periodId}/close/market-adjustments`, { account_codes: accountCodes })
+}
+
 export function closeFinish(periodId: string): Promise<CloseState> {
   return post<CloseState>(`/periods/${periodId}/close/finish`)
 }

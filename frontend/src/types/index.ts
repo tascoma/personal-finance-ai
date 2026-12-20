@@ -469,6 +469,21 @@ export interface SuggestedBalance {
   source: 'statement' | 'carried_forward'
 }
 
+/** An investment account's market movement for the month, waiting for approval. */
+export interface MarketAdjustment {
+  account_code: number
+  account_name: string
+  /** The whole month's movement (positive = gain); approving replaces what's posted with it. */
+  amount: string
+  already_posted: string
+}
+
+export interface MarketReview {
+  adjustments: MarketAdjustment[]
+  /** Other accounts with gaps, e.g. "HSA – Cash (100201)": fix these first. */
+  other_gaps: string[]
+}
+
 export interface CloseState {
   period: Period
   current_step: CloseStepKey
@@ -476,4 +491,5 @@ export interface CloseState {
   suggested_balances: SuggestedBalance[]
   // Only on the reconcile response, when gaps remain.
   analysis?: ReconciliationAnalysis | null
+  market_review?: MarketReview | null
 }
