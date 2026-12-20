@@ -208,7 +208,7 @@ Upload supporting documents — bank/credit card statements, paystubs, mortgage 
 
 ### 3. Classify transactions
 
-Set the source account (e.g., the checking account) for each document. Run the AI classifier to assign suggested account codes and confidence scores to unclassified transactions. Low-confidence suggestions (<0.7) are flagged for manual review. Approve or reject each transaction.
+Set the source account (e.g., the checking account) for each document. Run the AI classifier to assign suggested account codes and confidence scores to unclassified transactions. A description you've posted before, always to the same account, gets that account from history (confidence 0.95) without a model call. Low-confidence suggestions (<0.7) are flagged for manual review. Approve or reject each transaction.
 
 ### 4. Post to journal
 
@@ -286,7 +286,7 @@ Walk-through of one "Parse" click:
 2. **Single router call** — one LLM call with the batch of digests returns a `RoutingPlan` covering every document. The router is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
 3. **Type correction is persisted** — if the router's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
 4. **Per-document extraction** — the service calls the existing `parse_document` flow, which dispatches to the right extractor agent (or a deterministic CSV/XLSX mapper) based on the resolved type and file extension. A failure on one document does not abort the others.
-5. **Optional classification** — decided in code, not by the model: if any bank or credit-card statement parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores.
+5. **Optional classification** — decided in code, not by the model: if any bank or credit-card statement parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores. Rows whose description was always posted to one account in earlier months are matched from history first and skip the model.
 6. **Result** — the endpoint returns an `OrchestrationResult` with per-document outcomes (declared type, resolved type, whether reclassified, success/error) plus aggregate counts for the UI to display.
 
 ## Project structure

@@ -107,12 +107,12 @@ def match_paystub_line(rules: list[tuple[re.Pattern[str], int]], label: str) -> 
     return None
 
 
-def _normalize_description(desc: str) -> str:
+def normalize_description(desc: str) -> str:
     return re.sub(r"\s+", " ", desc.strip().lower())
 
 
 def _dedup_hash(period_id: uuid.UUID, txn_date: object, description: str, amount: Decimal) -> str:
-    payload = f"{period_id}|{txn_date}|{_normalize_description(description)}|{amount}"
+    payload = f"{period_id}|{txn_date}|{normalize_description(description)}|{amount}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
