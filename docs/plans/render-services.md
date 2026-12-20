@@ -30,7 +30,10 @@ The URLs are new, so the iOS app needs new builds. PR #45 moved the code (no Doc
 2. [x] Merge PR #45; both backends deploy `main` and `/health` returns 200.
 3. [ ] **Frontends:** rewrite `/api/*` to `https://personal-finance-ai-backend-<env>.onrender.com/api/*`, then `/*` to `/index.html`. Set the security headers from `render.yaml`.
 4. [ ] **Backends:** health check path `/health`; pre-deploy command `uv run --no-dev alembic upgrade head`; start command `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`; build command `uv sync --frozen --no-dev`.
-5. [ ] **Deploy triggers:** prod backend and frontend off; staging backend and frontend after CI checks pass.
+   - [x] Prod (2026-12-19): pre-deploy, start command and `/health` set. Build command is still `uv sync --frozen`.
+   - [x] Staging (2026-12-19): build command `uv sync --frozen --no-dev && uv run --no-dev alembic upgrade head` (the free plan has no pre-deploy command).
+   - [ ] Staging: start command and `/health`; prod build command `--no-dev`.
+5. [ ] **Deploy triggers:** prod backend and frontend off (done 2026-12-19); staging backend and frontend after CI checks pass.
 6. [ ] **Prod frontend** build command `npm ci && npm run build` (it's `npm install`).
 7. [ ] **iOS:** install new Staging and Release builds.
 

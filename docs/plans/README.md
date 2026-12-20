@@ -27,8 +27,10 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] `main` deployed to both backends; `/health` returns 200
 - [x] Repo config points at the new URLs (`render.yaml`, READMEs, iOS xcconfigs)
 - [ ] Frontend rewrites: `/api/*` to the backend, `/*` to `/index.html` (both frontends)
-- [ ] Backends: health check path `/health`, pre-deploy `uv run --no-dev alembic upgrade head`, `--workers 1`
-- [ ] Prod backend and frontend: auto-deploy off. Staging: deploy after CI passes
+- [x] Migrations on deploy: prod pre-deploy command, staging build command
+- [ ] Backends: staging start command and `/health`; prod build command `--no-dev` (prod start command and `/health` done)
+- [x] Prod backend and frontend: auto-deploy off
+- [ ] Staging: deploy after CI passes (now on every commit)
 - [ ] Prod frontend build command: `npm ci && npm run build`
 - [ ] iOS: new Staging and Release builds against the new URLs
 
