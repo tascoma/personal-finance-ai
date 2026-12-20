@@ -9,7 +9,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
 | [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
-| [Close workflow](close-workflow.md) | In progress (step 0 on prod; step 1 #63) |
+| [Close workflow](close-workflow.md) | In progress (steps 0–3 done; step 4 next) |
 | [Agent evals](agent-evals.md) | Backlog |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -87,9 +87,9 @@ Not scheduled.
 **Close workflow** ([plan](close-workflow.md))
 - [x] 0a. Detection rules, coverage check clean on real documents (#61, prod 2026-12-20)
 - [x] 0b. Private terms table and learning, on staging and prod (#62, #64; prod 2026-12-20)
-- [ ] 1. Dead code (#63, on staging 2026-12-20; prod deploy pending)
-- [ ] 2. Two statuses
-- [ ] 3. Services flush, callers commit
+- [x] 1. Dead code (#63, staging and prod 2026-12-20)
+- [x] 2. Two statuses (#66, staging and prod 2026-12-20)
+- [x] 3. Services flush, callers commit (#67, 2026-12-20)
 - [ ] 4. The workflow
 - [ ] 5a. History match in code
 - [ ] 5b. Classifier with history tools and skill
