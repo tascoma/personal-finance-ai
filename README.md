@@ -210,7 +210,7 @@ Check the suggested accounts, change any that are wrong, and approve or reject e
 
 ### 3. Post
 
-Post the approved transactions to the general ledger as double-entry journal entries, and add manual entries if needed. Rows that can't post are listed with the reason.
+Post the approved transactions to the general ledger as double-entry journal entries, and add manual entries if needed. Rows that can't post are listed with the reason. To fix a posted row's account, open **Change accounts** on its entry: the entry is posted again with the change (for a paystub, the whole paycheck), or nothing changes and you see why.
 
 ### 4. Balances
 

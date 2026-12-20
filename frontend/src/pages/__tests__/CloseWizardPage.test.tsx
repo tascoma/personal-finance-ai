@@ -45,6 +45,7 @@ vi.mock('../../api/close', () => ({
   fetchCloseState: api.fetchCloseState,
   closeSaveBalances: api.closeSaveBalances,
   closePost: vi.fn(),
+  closeRecategorize: vi.fn(),
   closeReconcile: vi.fn(),
   closeFinish: vi.fn(),
   ingestStream: vi.fn(),

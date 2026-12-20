@@ -16,6 +16,11 @@ export function closePost(periodId: string): Promise<CloseState> {
   return post<CloseState>(`/periods/${periodId}/close/post`)
 }
 
+/** Move a posted row to another account: its entry is posted again with the change. */
+export function closeRecategorize(periodId: string, rawTxnId: string, accountCode: number): Promise<CloseState> {
+  return post<CloseState>(`/periods/${periodId}/close/recategorize`, { raw_txn_id: rawTxnId, account_code: accountCode })
+}
+
 export function closeSaveBalances(periodId: string, items: StatedBalanceItem[]): Promise<CloseState> {
   return post<CloseState>(`/periods/${periodId}/close/balances`, items)
 }
