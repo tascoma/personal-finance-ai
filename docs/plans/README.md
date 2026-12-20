@@ -7,7 +7,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
 | [Render services](render-services.md) | In progress (services created, dashboard settings left) |
 | [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
-| [Document storage](document-storage.md) | In progress (backfilled on staging and prod; 28 files to re-upload, then retire `uploads/`) |
+| [Document storage](document-storage.md) | In progress (backfilled; `uploads/` and `file_path` removed, deploy and staging check left) |
 | [Supabase Auth](supabase-auth.md) | Planned |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -52,8 +52,10 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Backend: `services/storage.py`, `storage_key` migration, readers take bytes, `FakeStore` tests
 - [x] Backfill staging (14 uploaded, 28 missing)
 - [x] Backfill prod (14 uploaded, 28 missing)
-- [ ] Upload the 28 missing files again from the originals (`--dry-run` lists them)
-- [ ] Retire `backend/uploads/` and drop `documents.file_path`
+- [x] Not re-uploading the 28 missing files (originals are in OneDrive, uploaded again only if needed)
+- [x] Retire `backend/uploads/` and drop `documents.file_path` (code)
+- [ ] Deploy the `file_path` migration to staging, then prod
+- [ ] Upload a file on staging, redeploy, and parse it
 
 **Supabase Auth** ([plan](supabase-auth.md))
 - [ ] Staging, then prod: sign-ups off, ECC/RSA signing key, one user
