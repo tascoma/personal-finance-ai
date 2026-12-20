@@ -27,7 +27,7 @@ Where a month really is lives in the data already: pending documents, staged / a
 **Duplicated or dead paths in `services/`.**
 - Four ways to parse: `/documents/{id}/parse`, `/periods/{id}/parse` (no caller; `parseAllDocuments` in `api/periods.ts` is never used), `/orchestrate-parse` (Period detail page) and `/orchestrate-parse/stream` (wizard).
 - "Parse, then classify if it's a bank or card statement" is written twice (`orchestrate.py`, `document.parse_and_classify`), and the wizard's Classify step can run it a third time through `/classify`.
-- The `review_queue` table is never written by the app, only deleted from in five places (and seeded in two tests). It's empty on prod. Reconciliation status `adjusted` is never set (only `StatusBadge` knows it). `parse.parse_period` and `period.parse_all_documents` serve only the uncalled route. `parse.suggest_for_statement_txn` is a stub that always returns nothing.
+- The `review_queue` table is never written by the app, only deleted from in five places (and seeded in two tests). It's empty on prod. Reconciliation status `adjusted` is never set (only `StatusBadge` knows it). `parse.parse_period` and `period.parse_all_documents` serve only the uncalled route. `parse.suggest_for_statement_txn` is a stub that always returns nothing. `reconciliation.create_unrealized_gl_entry` is called only by tests; `post_unrealized_gl_targeted` does the same job.
 - `*_checked` wrappers (`journal.post_period_checked`, `delete_entry_checked`) exist only to add a status guard.
 
 **Wasted work in the document lifecycle.** Upload → router preview → extraction → classify → reconciliation analysis does the same work more than once:
@@ -35,8 +35,20 @@ Where a month really is lives in the data already: pending documents, staged / a
 - The chart of accounts is loaded separately for the router, for every PDF's keep terms (`parse.account_keep_terms`) and for the classifier. `suggest_for_paystub_line` queries the mapped accounts again for every paystub line (about 30 queries per paystub).
 - Five places each do their own "scrub before the LLM" (`_pdf_text_for_llm`, `_build_digest`, `_build_schema_prompt`, `_format_txn_inputs`, `account_activity._scrub_for_account`), each checking `scrub_before_llm` and choosing its own options.
 - Model calls run one after another: each document's extraction, then each classifier batch of 25.
+- `reconciliation.compute_account_balances` runs two or three times per reconcile (`run_reconciliation`, `build_account_gaps`, `build_page`), and `period.get_period_detail` counts `raw_transactions` with five separate queries.
+
+**Errors the close can make today.**
+- **Reparsing a posted document double-counts it.** `parse_document` deletes all of the document's rows, posted ones included, but leaves their journal entries (`parse.py:156-164`), and `/documents/{id}/parse` doesn't check. Reparsing an opening-balances document adds a second opening entry the same way.
+- **Posting skips rows without saying so.** `journal.post_period` logs a warning and moves on when a row can't post (no source account, unbalanced paystub). The rows stay `approved` and the user isn't told why.
 
 **What prod looks like** (2026-12-20): 12 periods, all `closed`; 180 reconciliation rows, all `reconciled`; 191 stated balances (about 16 a month, all typed). Bank and card statements are all CSV or XLSX exports (21 CSV, 1 XLSX); the PDFs are 11 paystubs and 8 mortgage statements. The PDF statement extractor hasn't been used on prod.
+
+From the local copy of prod (identical as of 2026-12-19), the 11 closed months:
+- **Unrealized G/L:** 6–7 entries every month, one per investment or retirement account (7 accounts), each a separate click.
+- **Stated balances:** 43 of 172 equal the month before, and every one of those accounts had no activity that month: 120101 (10 of 10 months), 100201 (10 of 10), 210101 (9 of 10), 100103 (7 of 10) and a few others.
+- **Repeat merchants:** of 753 posted bank and card rows, 499 had a description posted in an earlier month. When every earlier posting used the same account (338 rows), that account was right 320 times (95%). When earlier postings disagreed (161 rows), the most recent was right 71 times (44%). The misses with a consistent history are mostly Walmart and Sam's Club split between grocery and household.
+- **Routing:** with digits removed, each filename pattern has always meant one document type and source account (`export_#.csv` 6 of 6, `accounthistory.csv` 5 of 5, `credit card - #….csv` 8 of 8). Paystubs differ only by month name.
+- **Bank CSVs carry a balance:** both Bank OZK layouts (see `statement_mapper.py`) have a `Balance` column.
 
 ## Decisions
 
@@ -90,12 +102,18 @@ backend/app/workflows/
   |---|---|---|---|
   | Ingest | `ingest` (streams progress) | No pending or failed documents | Route with the router agent, parse each document, classify once |
   | Review | none (edits through existing endpoints) | No staged transactions | The user fixes accounts, approves, rejects (duplicates included) |
-  | Post | `post` | No approved, unposted transactions | Posts approved transactions to the journal |
-  | Balances | `save_balances` | Every active, non-memo Asset and Liability account has a stated balance | Upserts stated balances. Memo accounts (e.g. unvested RSUs) are optional: they're a snapshot, not reconciled |
-  | Reconcile | `reconcile` | A reconciliation run after the last change, with every row `reconciled` | Runs reconciliation and, if gaps remain, the analyzer; sends the "ready to close" push when clean |
+  | Post | `post` | No approved, unposted transactions | Posts approved transactions to the journal. A row that can't post stays `approved`, and its reason (no source account, unbalanced paystub) becomes the step's `blocked_reason` |
+  | Balances | `save_balances` | Every active, non-memo Asset and Liability account has a stated balance | Upserts stated balances. The form opens pre-filled (below). Memo accounts (e.g. unvested RSUs) are optional: they're a snapshot, not reconciled |
+  | Reconcile | `reconcile` | A reconciliation run after the last change, with every row `reconciled` | Runs reconciliation, clears investment gaps with unrealized G/L entries, then, if gaps remain, runs the analyzer; sends the "ready to close" push when clean |
   | Close | `close` | Period is `closed` | Closing entries + equity rollup + `closed`, in one transaction. Refuses while any gap remains, and names the accounts |
 
-- Investment gaps from market moves are cleared the way they are today, with the targeted unrealized G/L entry, then reconcile again.
+- **Investment gaps are cleared automatically.** A gap on an investment or retirement account is market movement by definition, so `reconcile` posts one unrealized G/L entry per such account (the `post_unrealized_gl_targeted` logic) in the same transaction, instead of a click each (7 a month on prod). The entries show in the step, and deleting one (an ordinary adjusting entry) and reconciling again undoes it. `/reconcile/post-unrealized` and its buttons go.
+- **Balances arrive pre-filled.** `get_state` returns a suggested balance per account, which the form shows marked by source, and you can overwrite any of them:
+  - **from a statement** (mortgage principal, bank CSV balance; see Agents, tools and skills), or
+  - **carried forward:** last month's stated balance for an account with no journal activity this month. On prod that's a quarter of all balances (43 of 172), every one of them with no activity.
+
+  Nothing is saved until you confirm the step, so a suggestion never reconciles itself.
+- **Reconciliation balances are computed once per step.** `reconcile` computes `compute_account_balances` once and passes it to the gap list, the analyzer and the response.
 - The workflow owns sequencing, guards and commits. Ingest commits per document, so one bad file doesn't roll back the others; every other step is one transaction.
 - Review isn't a function because it's many small edits. The workflow only reports when it's done.
 
@@ -106,8 +124,10 @@ backend/app/workflows/
 - **Read and decode each file once.** Ingest downloads each pending document once and decodes it once (PDF to text, CSV/XLSX to rows), holding the decoded content until that document is parsed. The router's preview is a slice of it; `parse.parse_document` takes the decoded content instead of fetching the file. Reparsing one document is a single download. Memory is a month's worth of decoded text, bounded by `max_upload_size_mb`.
 - **Load the chart of accounts once per run.** Ingest loads it once and passes it on: keep terms for every scrub, choices for the router, paystub mappings (compiled once, not queried per line), the classifier's table. `parse.account_keep_terms` goes.
 - **One parse-then-classify.** `close.ingest` is the only place it happens. `ingest(document_id=…)` reparses one document with its current type and source account (which you may have corrected), skipping the router. `document.parse_and_classify` goes.
+- **A reparse never double-counts.** `ingest(document_id=…)` refuses a document with posted rows ("unpost it first"), and reparsing opening balances deletes the document's earlier opening entry in the same transaction.
+- **Period counts in one query.** `get_state` and the period summary count `raw_transactions` with one `GROUP BY status`, not five queries.
 - **Guards in one place.** An `OpenPeriod` dependency next to `ExistingPeriod` (`dependencies/period.py`) returns 400 for a closed period on edit routes; the workflow checks the same. The `*_checked` wrappers and per-service status checks go.
-- **Dead code removed:** `review_queue` (model, table, deletes, the two test fixtures), reconciliation status `adjusted` (constraint and `StatusBadge`), `/periods/{id}/parse`, `parse_period`, `parse_all_documents`, `parseAllDocuments`, `/orchestrate-parse` (non-streaming) and its wrapper, `/step-back`, `/status`.
+- **Dead code removed:** `review_queue` (model, table, deletes, the two test fixtures), reconciliation status `adjusted` (constraint and `StatusBadge`), `/periods/{id}/parse`, `parse_period`, `parse_all_documents`, `parseAllDocuments`, `/orchestrate-parse` (non-streaming) and its wrapper, `/step-back`, `/status`, `reconciliation.create_unrealized_gl_entry` and its tests.
 
 ### Agents, tools and skills
 
@@ -116,14 +136,14 @@ Tools and skills go where they remove work from the user, not on every agent. Th
 What makes the close slow today, and the change for each:
 
 - **The classifier has no memory.** Every month the same merchants go to the model fresh, and your corrections are lost. Your corrections are kept: `transaction.update_account` writes `suggested_account_code` at confidence 1, and posted rows keep it.
-  - **In code, first:** a staged row whose normalized description (`parse._normalize_description`) matches a posted row from an earlier period gets that row's account at confidence 1. `classify_period` already skips rows with confidence above 0, so they never reach the model. This replaces the `suggest_for_statement_txn` stub.
+  - **In code, first:** a staged row whose normalized description (`parse._normalize_description`) was posted in earlier periods, **always to the same account**, gets that account at confidence 0.95: above the flag threshold, below the 1.000 that your own edits write. `classify_period` already skips rows with confidence above 0, so they never reach the model. This replaces the `suggest_for_statement_txn` stub. On prod that rule is right 95% of the time (320 of 338). A description posted to different accounts (161 rows, the most recent one right only 44% of the time) isn't matched in code and goes to the classifier, which sees the split through `past_classifications`.
   - **`tools/history.py`:** a `history` toolset with `past_classifications(merchant)`, which returns how similar descriptions were posted in earlier periods (scrubbed in the service it calls, limited, newest first). The classifier uses it for rows code couldn't match, such as descriptions with a changing reference number.
   - **`skills/classify-transaction/`:** the steps the classifier follows: check history, then transfers between your own accounts (card payments, savings moves), refunds, then categories. The sign rules move out of `INSTRUCTIONS` into the skill.
   - The classifier gains `deps_type=PeriodDeps`, the `history` toolset and the skill, like the reconciliation agent.
 - **You type every stated balance by hand,** about 16 a month. Statements print some of them:
-  - **Mortgage statements** (PDF) print the outstanding principal. `ExtractedMortgage` gains `principal_balance` (optional), and ingest saves it as the loan account's stated balance.
-  - **Bank CSV exports** may have a running-balance column. If they do, `statement_mapper` learns a balance alias and ingest saves the last posted row's balance. Check the headers of the 11 bank CSVs first; if none have one, skip this part.
-  - Credit cards and anything else stay typed. A balance a statement filled in is shown as such in the Balances step, and you can overwrite it.
+  - **Mortgage statements** (PDF) print the outstanding principal. `ExtractedMortgage` gains `principal_balance` (optional), and ingest stores it on the document.
+  - **Bank CSV exports** have a running-balance column (`Balance` in both Bank OZK layouts). `statement_mapper` learns a balance alias, and ingest suggests the balance of the latest posted row by date, on or before period end. It uses the row's date, not its place in the file, because exports may list newest first.
+  - A new nullable `documents.statement_balance` holds what a statement printed; `get_state` suggests it for the document's source account (for the mortgage, the loan account). Credit cards and anything else are typed, unless carried forward (see the workflow). With statements and carry-forward together, about 6 of the 17–19 monthly balances arrive filled in.
   - The PDF statement extractor isn't changed: nothing on prod uses it.
 - **Reconciliation analysis is a separate click, and can't spot a missing statement.**
   - **`tools/ledger.py`** gains `account_documents(account_code)`: the documents uploaded for the account this period, with type and parse status.
@@ -156,7 +176,7 @@ Concurrency is limited to the model calls, which hold no session: gather the ext
 - `POST /ingest` → SSE stream (body may name one `document_id` to reparse it)
 - `POST /post`, `POST /balances`, `POST /reconcile`, `POST /finish` → the new `CloseState`
 
-Review edits (account, approve, reject, manual entries), reopen, unpost, targeted unrealized G/L and the reconciliation analyzer keep their current endpoints. `/periods/{id}/balances`, `/periods/{id}/post`, `/periods/{id}/reconcile` (POST), `/reconcile/post-closing` and `/reconcile/post-equity-rollup` are replaced by the close routes and removed in step 6.
+Review edits (account, approve, reject, manual entries), reopen, unpost and the reconciliation analyzer keep their current endpoints. `/periods/{id}/balances`, `/periods/{id}/post`, `/periods/{id}/reconcile` (POST), `/reconcile/post-unrealized`, `/reconcile/post-closing` and `/reconcile/post-equity-rollup` are replaced by the close routes and removed in step 6.
 
 ### Frontend
 - The wizard is the only way to close a month. It loads `GET /close`, opens on the step it names, disables blocked steps and shows the reason.
@@ -170,6 +190,11 @@ Review edits (account, approve, reject, manual entries), reopen, unpost, targete
 - `AGENT_MODEL` (Haiku for every agent). Revisit only if 5b doesn't cut review.
 - Database work stays sequential on one session per request. Only model calls run concurrently (see Efficiency).
 
+### Optional, after step 7
+Worth doing only if the close still feels slow once the steps are done:
+- **Route by filename before the router.** A pending document whose filename, with digits and month names removed, matches earlier documents that all had the same type and source account gets that type and account without the router. The router runs only for the rest, and not at all when nothing is left. On prod every pattern has meant one type and account so far. It saves one model call a month.
+- **One closing entry.** Closing entries go to 300103 and the rollup moves the total to 300102. Inside `close`'s one transaction, a single entry could close income and expense straight to 300102. In the backend only `reconciliation.py` uses 300103, so `post_equity_rollup`, its preview and the two "already posted" checks would go. The catch: from that month on the ledger looks different from the months already closed.
+
 ## Steps
 
 Each step is one PR (0 is two, 5 is three), merged and checked on staging before the next. Each leaves the app working, so the frontend changes needed to keep it working ship with the backend change that needs them.
@@ -180,13 +205,13 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 1. **Dead code.** Migration dropping `review_queue` and `adjusted`. Remove `/periods/{id}/parse` and its services, the non-streaming orchestrate route and wrapper. Frontend: drop `parseAllDocuments` and the `adjusted` badge; the Period detail page's Parse all uses the stream.
 2. **Two statuses.** Migration mapping `pending_review` and `pending_close` to `open`. `OpenPeriod` guards; `*_checked` wrappers, `/status` and `/step-back` go. Frontend: the wizard stops setting the status before posting and closes through the status-free path; drop the status buttons, `PeriodStepper` and `WorkflowHint`; the Periods list shows open or closed.
 3. **Services flush, callers commit.** Mechanical, one service at a time, tests green after each. Parse failures are marked by the caller.
-4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
+4. **The workflow.** `workflows/close.py` (absorbing `services/orchestrate.py`; `tests/test_orchestrate.py` becomes `tests/test_close.py`), `schemas/close.py`, `routes/close.py`. Read and decode each file once; load the chart of accounts once and compile paystub mappings once; model calls concurrent behind a semaphore, writes sequential. `document.parse_and_classify` goes; `/documents/{id}/parse` calls `ingest(document_id=…)`, which refuses a posted document. Post reports the rows it couldn't post; balances arrive carried forward; reconcile clears investment gaps itself and computes balances once; period counts in one query. Frontend: the unrealized G/L buttons go, and the balance form shows suggestions. Tests per step: it finishes and `get_state` moves on; a blocked step changes nothing; a failure partway rolls back.
 5. **Agents, tools and skills.** Each measured on staging before the next:
-   - a. History match in code, replacing the stub (no agent change).
+   - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change).
    - b. Classifier with the `history` toolset and the `classify-transaction` skill.
-   - c. Mortgage principal balance (and bank CSV balance if the exports have one) saved as stated balances; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis.
+   - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis.
 
-   Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance saving are tested in service tests.
+   Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
 6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic.
 7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
 
@@ -196,7 +221,8 @@ Each step is one PR (0 is two, 5 is three), merged and checked on staging before
 - **Atomic:** forcing an error between closing entries and the rollup leaves the period `open` with no closing entries.
 - **Simpler:** `services/` has one `db.commit()` (the APNs background task), no status checks other than "closed" and one parse path. Backend and frontend line counts both go down.
 - **Faster:** in Logfire, ingest makes one storage read and one decode per document, a fixed number of account queries per run (not per line), and its wall time for a month drops against a run recorded before step 4.
-- **Less work:** on a staging month copied from prod, before and after step 5, count the transactions you change by hand after ingest and the balances you type. Most repeat merchants should arrive classified; the mortgage balance should be filled in.
+- **Less work:** on a staging month copied from prod, before and after step 5, count the transactions you change by hand after ingest and the balances you type. Most repeat merchants should arrive classified, with fewer than 1 in 20 history matches changed by hand; about 6 of the 17–19 balances should arrive filled in; reconcile needs no unrealized G/L clicks.
+- **Correct:** reparsing a posted document is refused; a row that can't post shows its reason in the Post step.
 - Tests green at every step: pytest, ruff, alembic check, vitest, oxlint, tsc.
 
 ## Left to do
