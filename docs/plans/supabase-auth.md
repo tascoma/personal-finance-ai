@@ -20,11 +20,11 @@ Users sign in through Supabase Auth on the web and on iOS, as in webapp. The bac
 
 ## Steps
 
-1. [ ] **Supabase (by hand), staging first:** turn off sign-ups, check the signing key type, and add the user. Both projects already sign with ES256 (P-256), checked on their JWKS 2026-12-19. Note the project URL and publishable key.
+1. [ ] **Supabase (by hand), staging first:** turn off sign-ups, check the signing key type, and add the user. Both projects already sign with ES256 (P-256), checked on their JWKS 2026-12-19. Staging done 2026-12-19 (sign-ups off, user added; signing in locally against it worked); prod left. Note the project URL and publishable key.
 2. [x] **Backend:** `services/auth.py`, `dependencies/auth.py`, every route on `CurrentUserId`, the `/api` prefix, a migration that drops `users` and the `device_tokens` foreign key, and the removals above. Tests sign tokens with a test ES256 key, as in webapp's `test_auth.py`.
 3. [x] **Web:** `@supabase/supabase-js`, `Login`, `AuthGate`, the client change, and Vitest tests with `src/api/supabase.ts` mocked. Add `frontend/.env.example` (copied from webapp's) and a local `frontend/.env.local`, which `*.local` already keeps out of git.
 4. [ ] **iOS:** package, `AuthModel`, `APIClient`, the xcconfig values, and `/api` paths. `xcodebuild test` passes.
-5. [ ] **Render:** `SUPABASE_URL` on both backends, `VITE_SUPABASE_*` on both frontends, and remove `SECRET_KEY`, `ALLOWED_ORIGINS`. Update the frontends' `/api/*` rewrite and `healthCheckPath`. `render.yaml` already has these (and no `--workers 1`); the dashboard doesn't yet.
+5. [ ] **Render:** `SUPABASE_URL` on both backends, `VITE_SUPABASE_*` on both frontends, and remove `SECRET_KEY`, `ALLOWED_ORIGINS`. Update the frontends' `/api/*` rewrite and `healthCheckPath`. `render.yaml` already has these (and no `--workers 1`). On staging, `VITE_SUPABASE_*` and the `/api/health` check are set (2026-12-19); prod and the staging start command are left.
 6. [ ] **Release:** staging first, with a new TestFlight/Staging build. Then prod: backend, frontend, then the iOS Release build. The old iOS build stops working when the prod backend changes, so ship them together.
 
 ## Done when

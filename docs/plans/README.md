@@ -58,11 +58,13 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [ ] Upload a file on staging, redeploy, and parse it
 
 **Supabase Auth** ([plan](supabase-auth.md))
-- [ ] Staging, then prod: sign-ups off, ECC/RSA signing key (both already ES256), one user
+- [x] Staging: sign-ups off, ES256 signing key, one user
+- [ ] Prod: sign-ups off, one user (signing key already ES256)
 - [x] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
 - [x] Web: `supabase-js`, `LoginPage`, `AuthProvider`; add `frontend/.env.example` and `.env.local`
 - [ ] iOS: `supabase-swift`, `AuthModel`, `/api` paths
-- [ ] Render: `VITE_SUPABASE_*` on frontends, health check `/api/health`, drop `--workers 1`
+- [x] Render staging: `VITE_SUPABASE_*` on the frontend, health check `/api/health`
+- [ ] Render prod: `VITE_SUPABASE_*` on the frontend, health check `/api/health`; both backends: drop `--workers 1`
 - [ ] Release staging, then prod with a new iOS build
 
 **Not planned yet**
