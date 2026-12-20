@@ -6,8 +6,8 @@ One file per feature, written before the work starts. Each plan covers the goal,
 |---|---|
 | [Model gateway](model-gateway.md) | On staging (PR #45 merged; agent run not checked yet) |
 | [Render services](render-services.md) | In progress (services created, dashboard settings left) |
-| [Environments](environments.md) | In progress (code merged in PR #46; prod migration and `stage` branch left) |
-| [Document storage](document-storage.md) | In progress (code on `feat/document-storage`, backfills left) |
+| [Environments](environments.md) | In progress (code merged in PR #46; `stage` branch left) |
+| [Document storage](document-storage.md) | In progress (backfilled on staging and prod; 28 files to re-upload, then retire `uploads/`) |
 | [Supabase Auth](supabase-auth.md) | Planned |
 
 Statuses are Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
@@ -43,14 +43,16 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Tracing reads `LOGFIRE_ENVIRONMENT` instead of `APP_ENV`
 - [x] Copy prod's data into the staging project
 - [x] Both backends on the session pooler (port 5432); drop `statement_cache_size=0`
-- [ ] Prod migrated to head (`device_tokens`)
+- [x] Prod migrated to head (deploy of `4a9ad57`, 2026-12-19)
 - [ ] Delete the Supabase `stage` branch and its references
 
 **Document storage** ([plan](document-storage.md))
 - [x] Bucket and S3 keys in staging and prod
 - [x] `scripts/check_storage.py` (passed on staging)
 - [x] Backend: `services/storage.py`, `storage_key` migration, readers take bytes, `FakeStore` tests
-- [ ] Backfill staging, then prod (14 of 42 files exist locally; 28 need uploading again)
+- [x] Backfill staging (14 uploaded, 28 missing)
+- [x] Backfill prod (14 uploaded, 28 missing)
+- [ ] Upload the 28 missing files again from the originals (`--dry-run` lists them)
 - [ ] Retire `backend/uploads/` and drop `documents.file_path`
 
 **Supabase Auth** ([plan](supabase-auth.md))
