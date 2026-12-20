@@ -94,8 +94,8 @@ ever opened up, or it's an IDOR waiting to happen.
 
 - **`accounts`** — chart of accounts (`account_code`, `account_type` ∈
   Asset/Liability/Equity/Income/Expense/Memo Asset*, `normal_balance`).
-- **`periods`** — a month-like accounting period with a status lifecycle
-  (open → pending_review → … ), the unit that documents/transactions/entries
+- **`periods`** — a month-like accounting period, `open` or `closed` (a
+  closed period can't be changed until it's reopened), the unit that documents/transactions/entries
   belong to and that the close wizard operates on.
 - **`documents`** — an uploaded statement/paystub, tied to a period and a
   `source_account_code`, with a `parse_status`. The file itself is in the

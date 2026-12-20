@@ -33,6 +33,7 @@ from app.models.reconciliation import Reconciliation
 from app.models.stated_balance import StatedBalance
 from app.models.term import Term
 from app.services import account_activity
+from app.services import apns as apns_service
 from app.services import journal as journal_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
@@ -80,16 +81,10 @@ async def session_factory(db_engine):
     yield factory
 
 
-async def _make_period(factory, year: int, month: int, target_status: str = "pending_close") -> Period:
-    """Create a period and advance it to the desired status."""
+async def _make_period(factory, year: int, month: int) -> Period:
+    """Create an open period."""
     async with factory() as s:
-        period = await period_service.create_period(s, year, month)
-    status_chain = ["open", "pending_review", "pending_close", "closed"]
-    idx = status_chain.index(target_status)
-    for next_s in status_chain[1:idx + 1]:
-        async with factory() as s:
-            period = await period_service.update_status(s, period.period_id, next_s)
-    return period
+        return await period_service.create_period(s, year, month)
 
 
 async def _post_journal_lines(
@@ -293,16 +288,6 @@ async def test_run_idempotent(session_factory):
     assert len(rows) == 1
 
 
-async def test_error_on_wrong_status(session_factory):
-    """Period must be pending_close; open period raises ReconciliationError."""
-    open_p = await _make_period(session_factory, 2026, 4, target_status="open")
-    await _set_stated_balance(session_factory, open_p.period_id, 100101, Decimal("0"))
-
-    async with session_factory() as s:
-        with pytest.raises(ReconciliationError, match="pending_close"):
-            await recon_service.run_reconciliation(s, open_p.period_id)
-
-
 async def test_error_no_stated_balances(session_factory):
     """No stated balances raises ReconciliationError."""
     current = await _make_period(session_factory, 2026, 4)
@@ -437,17 +422,26 @@ async def test_analyze_returns_null_analysis_when_no_non_investment_gaps(client,
     assert response.json()["analysis"] is None
 
 
-async def test_close_period_via_status_route(client, session_factory):
-    period = await _make_period(session_factory, 2026, 4)
-    response = await client.post(
-        f"/api/periods/{period.period_id}/status",
-        json={"new_status": "closed"},
-    )
-    assert response.status_code == 200
+async def test_clean_reconcile_sends_ready_to_close_push(client, session_factory, monkeypatch):
+    sent: list[dict] = []
 
-    async with session_factory() as s:
-        updated = await s.get(Period, period.period_id)
-    assert updated.status == "closed"
+    async def fake_notify(user_id, **kwargs):
+        sent.append(kwargs)
+
+    monkeypatch.setattr(apns_service, "notify_user_background", fake_notify)
+
+    period = await _make_period(session_factory, 2026, 4)
+    await _set_stated_balance(session_factory, period.period_id, 100101, _ZERO)
+    response = await client.post(f"/api/periods/{period.period_id}/reconcile")
+    assert response.status_code == 200
+    assert [p["extra"]["kind"] for p in sent] == ["period_ready_to_close"]
+
+    # A gap means not ready: no push.
+    sent.clear()
+    gap_period = await _make_period(session_factory, 2026, 5)
+    await _set_stated_balance(session_factory, gap_period.period_id, 100101, Decimal("5"))
+    await client.post(f"/api/periods/{gap_period.period_id}/reconcile")
+    assert sent == []
 
 
 # ── service tests — compute_temp_account_preview ─────────────────────────────
@@ -610,19 +604,6 @@ async def test_post_closing_entries_idempotency(session_factory):
 
     async with session_factory() as s:
         with pytest.raises(ReconciliationError, match="already posted"):
-            await recon_service.post_closing_entries(s, period.period_id)
-
-
-async def test_post_closing_entries_wrong_status(session_factory):
-    """Period not in pending_close raises ReconciliationError."""
-    period = await _make_period(session_factory, 2026, 4, target_status="open")
-    await _post_journal_lines(session_factory, period, [
-        (100101, Decimal("500"), _ZERO),
-        (400101, _ZERO, Decimal("500")),
-    ])
-
-    async with session_factory() as s:
-        with pytest.raises(ReconciliationError, match="pending_close"):
             await recon_service.post_closing_entries(s, period.period_id)
 
 
@@ -802,15 +783,6 @@ async def test_post_equity_rollup_requires_closing_first(session_factory):
 
     async with session_factory() as s:
         with pytest.raises(ReconciliationError, match="300103"):
-            await recon_service.post_equity_rollup(s, period.period_id)
-
-
-async def test_post_equity_rollup_wrong_status(session_factory):
-    """Period not in pending_close raises ReconciliationError."""
-    period = await _make_period(session_factory, 2026, 4, target_status="open")
-
-    async with session_factory() as s:
-        with pytest.raises(ReconciliationError, match="pending_close"):
             await recon_service.post_equity_rollup(s, period.period_id)
 
 

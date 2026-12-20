@@ -45,7 +45,6 @@ from app.schemas.document import DocumentRead
 from app.schemas.journal import JournalEntryRead, JournalLineRead
 from app.schemas.period import PeriodRead
 from app.schemas.raw_transaction import RawTransactionRead
-from app.services import period as period_service
 
 logger = logging.getLogger(__name__)
 
@@ -604,25 +603,13 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
         has_unclassified=has_unclassified,
         documents=[DocumentRead.model_validate(d) for d in all_docs],
         docs_missing_source=[DocumentRead.model_validate(d) for d in docs_missing_source],
-        next_status=period_service.next_status(period.status),
-        prev_status=period_service.prev_status(period.status),
     )
-
-
-async def post_period_checked(db: AsyncSession, period: Period) -> int:
-    """Post the period's approved transactions; only allowed in the journal phase."""
-    if period.status != "pending_close":
-        raise JournalError("Posting is only allowed in the journal phase (pending_close)")
-    return await post_period(db, period.period_id)
 
 
 async def create_entry_from_request(
     db: AsyncSession, period: Period, body: ManualJournalEntryCreate
 ) -> JournalEntryWithLines:
     """Validate a manual-entry request body, create the entry and return it with its lines."""
-    if period.status == "closed":
-        raise JournalError("Period is closed")
-
     try:
         entry_date = date.fromisoformat(body.entry_date)
     except ValueError as exc:
@@ -644,10 +631,3 @@ async def create_entry_from_request(
     lines_by_entry: dict = {entry.entry_id: list(lines_result.all())}
     logger.info("Created manual journal entry %s for period %s", entry.entry_id, period.period_id)
     return _build_entry_with_lines(entry, lines_by_entry)
-
-
-async def delete_entry_checked(db: AsyncSession, period: Period, entry_id: uuid.UUID) -> None:
-    if period.status == "closed":
-        raise JournalError("Cannot delete entries from a closed period")
-    await delete_entry(db, entry_id, period.period_id)
-    logger.info("Deleted journal entry %s from period %s", entry_id, period.period_id)

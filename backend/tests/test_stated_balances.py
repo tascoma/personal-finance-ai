@@ -2,7 +2,6 @@
 
 from decimal import Decimal
 
-import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -118,45 +117,18 @@ async def test_upsert_updates_existing_balance(session_factory, open_period):
     assert rows[0].stated_balance == Decimal("250.00")
 
 
-async def test_upsert_allowed_on_pending_close_period(session_factory, open_period):
+async def test_post_balances_blocked_on_closed_period(
+    client: AsyncClient, session_factory, open_period
+):
     async with session_factory() as session:
-        await period_service.update_status(
-            session, open_period.period_id, "pending_review"
-        )
-        await period_service.update_status(
-            session, open_period.period_id, "pending_close"
-        )
+        await period_service.close_period(session, open_period.period_id)
 
-    async with session_factory() as session:
-        balance = await stated_balance_service.upsert_balance(
-            session,
-            period_id=open_period.period_id,
-            account_code=100101,
-            stated_balance=Decimal("1.00"),
-        )
-    assert balance.stated_balance == Decimal("1.00")
-
-
-async def test_upsert_blocked_on_closed_period(session_factory, open_period):
-    async with session_factory() as session:
-        await period_service.update_status(
-            session, open_period.period_id, "pending_review"
-        )
-        await period_service.update_status(
-            session, open_period.period_id, "pending_close"
-        )
-        await period_service.update_status(
-            session, open_period.period_id, "closed"
-        )
-
-    async with session_factory() as session:
-        with pytest.raises(stated_balance_service.BalanceError):
-            await stated_balance_service.upsert_balance(
-                session,
-                period_id=open_period.period_id,
-                account_code=100101,
-                stated_balance=Decimal("1.00"),
-            )
+    response = await client.post(
+        f"/api/periods/{open_period.period_id}/balances",
+        json=[{"account_code": 100101, "stated_balance": "1.00"}],
+    )
+    assert response.status_code == 400
+    assert "closed" in response.json()["detail"].lower()
 
 
 # ── HTTP route tests ─────────────────────────────────────────────────────────

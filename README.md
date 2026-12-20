@@ -46,7 +46,7 @@ External services this app depends on:
 - Upload and AI-parse bank/credit card statements, paystubs, and mortgage statements (PDF, CSV, XLSX)
 - AI transaction classifier assigns account codes with confidence scores
 - Double-entry journal with debit/credit constraints enforced at the DB level
-- Period-based monthly close workflow: `open → pending_review → pending_close → closed`
+- Period-based monthly close workflow: a month is `open` until you close it; a closed month can't be changed until it's reopened
 - Reconciliation engine comparing computed book balances to stated bank balances
 - AI reconciliation analyzer surfaces likely gap causes and remediation steps
 - Automatic closing entries to zero income/expense accounts and roll equity
@@ -212,7 +212,7 @@ Set the source account (e.g., the checking account) for each document. Run the A
 
 ### 4. Post to journal
 
-Advance the period to `pending_close`. Review approved transactions and optionally add manual journal entries for adjustments. Post all approved transactions to the general ledger as double-entry journal entries.
+Review approved transactions and optionally add manual journal entries for adjustments. Post all approved transactions to the general ledger as double-entry journal entries.
 
 ### 5. Reconcile
 

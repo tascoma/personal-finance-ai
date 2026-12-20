@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.agents.models import AgentError
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
-from app.dependencies.period import ExistingPeriod, existing_period
+from app.dependencies.period import ExistingPeriod, OpenPeriod, open_period
 from app.schemas.api_responses import (
     CountResult,
     JournalEntryWithLines,
@@ -33,7 +33,7 @@ async def get_journal_page(
 
 @router.post(
     "/classify",
-    dependencies=[Depends(existing_period)],
+    dependencies=[Depends(open_period)],
 )
 async def classify_transactions(
     db: DbSession,
@@ -51,10 +51,10 @@ async def classify_transactions(
 async def post_transactions(
     db: DbSession,
     period_id: uuid.UUID,
-    period: ExistingPeriod,
+    period: OpenPeriod,
 ) -> CountResult:
     try:
-        count = await journal_service.post_period_checked(db, period)
+        count = await journal_service.post_period(db, period.period_id)
     except journal_service.JournalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info("Posted %d transactions for period %s", count, period_id)
@@ -66,7 +66,7 @@ async def create_manual_journal_entry(
     db: DbSession,
     period_id: uuid.UUID,
     body: ManualJournalEntryCreate,
-    period: ExistingPeriod,
+    period: OpenPeriod,
 ) -> JournalEntryWithLines:
     try:
         return await journal_service.create_entry_from_request(db, period, body)
@@ -79,10 +79,11 @@ async def delete_journal_entry(
     db: DbSession,
     period_id: uuid.UUID,
     entry_id: uuid.UUID,
-    period: ExistingPeriod,
+    period: OpenPeriod,
 ) -> OperationResult:
     try:
-        await journal_service.delete_entry_checked(db, period, entry_id)
+        await journal_service.delete_entry(db, entry_id, period_id)
     except journal_service.JournalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info("Deleted journal entry %s from period %s", entry_id, period_id)
     return OperationResult(ok=True)

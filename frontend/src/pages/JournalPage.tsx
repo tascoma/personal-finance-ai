@@ -10,19 +10,16 @@ import {
 } from '../api/journal'
 import { approveTransaction, unapproveTransaction, rejectTransaction, approveAllStaged, unapproveAll, rejectAllStaged, updateTransactionAccount } from '../api/transactions'
 import { setDocumentSourceAccount } from '../api/documents'
-import { updatePeriodStatus, stepBackPeriod } from '../api/periods'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
-import PeriodStepper from '../components/PeriodStepper'
-import WorkflowHint from '../components/WorkflowHint'
 import Banner from '../components/Banner'
 import EmptyState from '../components/EmptyState'
 import Tabs from '../components/Tabs'
 import ConfidencePill from '../components/ConfidencePill'
 import SvgIcon from '../components/SvgIcon'
 import { useConfirm } from '../hooks/useConfirm'
-import { fmtDebitCredit, fmtMoney, fmtPeriod, fmtStatus } from '../utils/format'
+import { fmtDebitCredit, fmtMoney, fmtPeriod } from '../utils/format'
 import type { JournalLineCreate, JournalPageResponse, RawTransaction } from '../types'
 
 type Tab = 'staged' | 'approved' | 'posted'
@@ -107,8 +104,6 @@ export default function JournalPage({ embedded, periodId: propPeriodId }: Props)
     onError: (e: Error, _v, ctx) => { rollback(ctx?.prev); setError(e.message) },
   })
   const deleteEntry = useMutation({ mutationFn: (id: string) => deleteJournalEntry(periodId!, id), onSuccess: invalidate, onError: (e: Error) => setError(e.message) })
-  const advanceStatus = useMutation({ mutationFn: (s: string) => updatePeriodStatus(periodId!, s), onSuccess: invalidate, onError: (e: Error) => setError(e.message) })
-  const stepBack = useMutation({ mutationFn: () => stepBackPeriod(periodId!), onSuccess: invalidate, onError: (e: Error) => setError(e.message) })
   const setDocSource = useMutation({ mutationFn: ({ docId, code }: { docId: string; code: number }) => setDocumentSourceAccount(periodId!, docId, code), onSuccess: invalidate })
   const postManualEntry = useMutation({
     mutationFn: () => createManualJournalEntry(periodId!, {
@@ -129,10 +124,10 @@ export default function JournalPage({ embedded, periodId: propPeriodId }: Props)
     return <Layout><p className="muted">Loading…</p></Layout>
   }
 
-  const { period, accounts, staged, approved, entries, has_unclassified, documents, docs_missing_source, next_status, prev_status } = data
+  const { period, accounts, staged, approved, entries, has_unclassified, documents, docs_missing_source } = data
   const accountsByCode = Object.fromEntries(accounts.map((a) => [a.account_code, a]))
   const documentsById = Object.fromEntries(documents.map((d) => [d.document_id, d]))
-  const canEdit = period.status === 'open' || period.status === 'pending_close'
+  const canEdit = period.status === 'open'
 
   const balanceIndicator = () => {
     const dr = lines.reduce((s, l) => s + (parseFloat(l.debit) || 0), 0)
@@ -500,13 +495,9 @@ export default function JournalPage({ embedded, periodId: propPeriodId }: Props)
                   {post.isPending ? 'Posting…' : 'Post All Approved →'}
                 </button>
               )}
-              {prev_status && <button className="btn btn-ghost btn-sm" disabled={stepBack.isPending} onClick={() => stepBack.mutate()}>← {fmtStatus(prev_status)}</button>}
-              {next_status && <button className="btn btn-secondary btn-sm" disabled={advanceStatus.isPending} onClick={() => advanceStatus.mutate(next_status)}>{fmtStatus(next_status)} →</button>}
             </div>
           }
         />
-        <PeriodStepper period={period} />
-        <WorkflowHint period={period} page="journal" />
         <div className="mt-4">{content}</div>
       </div>
       {confirmDialog}

@@ -6,7 +6,6 @@ import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
 import EmptyState from '../components/EmptyState'
-import PeriodStepper from '../components/PeriodStepper'
 import Banner from '../components/Banner'
 import SvgIcon from '../components/SvgIcon'
 import { fmtPeriod } from '../utils/format'
@@ -95,7 +94,6 @@ export default function PeriodsListPage() {
                 <StatusBadge status={activePeriod.status} />
               </div>
               <div className="card-bd">
-                <PeriodStepper period={activePeriod} />
                 <div className="row gap-2 mt-4">
                   <Link to={`/periods/${activePeriod.period_id}`} className="btn btn-primary">
                     Continue <SvgIcon name="arrow" size={14} />

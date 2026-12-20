@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
+from app.dependencies.period import open_period
 from app.models.document import Document
 from app.schemas.api_responses import CountResult, OperationResult, SourceAccountRequest
 from app.schemas.document import DocumentRead
@@ -23,7 +24,7 @@ def _found(doc: Document | None) -> DocumentRead:
     return DocumentRead.model_validate(doc)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(open_period)])
 async def upload_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -44,7 +45,7 @@ async def upload_document(
     return DocumentRead.model_validate(doc)
 
 
-@router.delete("/{document_id}")
+@router.delete("/{document_id}", dependencies=[Depends(open_period)])
 async def delete_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -58,7 +59,7 @@ async def delete_document(
     return OperationResult(ok=True)
 
 
-@router.post("/{document_id}/parse")
+@router.post("/{document_id}/parse", dependencies=[Depends(open_period)])
 async def parse_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -75,7 +76,7 @@ async def parse_document(
     return _found(doc)
 
 
-@router.post("/{document_id}/unpost")
+@router.post("/{document_id}/unpost", dependencies=[Depends(open_period)])
 async def unpost_document(
     db: DbSession,
     period_id: uuid.UUID,
@@ -86,7 +87,7 @@ async def unpost_document(
     return CountResult(count=unposted)
 
 
-@router.patch("/{document_id}/source-account")
+@router.patch("/{document_id}/source-account", dependencies=[Depends(open_period)])
 async def set_source_account(
     db: DbSession,
     period_id: uuid.UUID,

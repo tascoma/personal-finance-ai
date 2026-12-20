@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import DbSession
-from app.dependencies.period import ExistingPeriod
+from app.dependencies.period import OpenPeriod, open_period
 from app.models.raw_transaction import RawTransaction
 from app.schemas.api_responses import (
     AccountCodeRequest,
@@ -40,7 +40,7 @@ async def add_manual_transactions(
     db: DbSession,
     period_id: uuid.UUID,
     body: ManualTransactionBatch,
-    period: ExistingPeriod,
+    period: OpenPeriod,
 ) -> list[RawTransactionRead]:
     try:
         txns = await transaction_service.add_manual_transactions(db, period, body)
@@ -49,7 +49,7 @@ async def add_manual_transactions(
     return [RawTransactionRead.model_validate(t) for t in txns]
 
 
-@router.post("/{txn_id}/approve")
+@router.post("/{txn_id}/approve", dependencies=[Depends(open_period)])
 async def approve_transaction(
     db: DbSession,
     period_id: uuid.UUID,
@@ -58,7 +58,7 @@ async def approve_transaction(
     return _found(await transaction_service.set_status(db, period_id, txn_id, "approved"))
 
 
-@router.post("/{txn_id}/unapprove")
+@router.post("/{txn_id}/unapprove", dependencies=[Depends(open_period)])
 async def unapprove_transaction(
     db: DbSession,
     period_id: uuid.UUID,
@@ -67,7 +67,7 @@ async def unapprove_transaction(
     return _found(await transaction_service.set_status(db, period_id, txn_id, "staged"))
 
 
-@router.delete("/{txn_id}")
+@router.delete("/{txn_id}", dependencies=[Depends(open_period)])
 async def reject_transaction(
     db: DbSession,
     period_id: uuid.UUID,
@@ -78,7 +78,7 @@ async def reject_transaction(
     return OperationResult(ok=True)
 
 
-@router.post("/approve-all-staged")
+@router.post("/approve-all-staged", dependencies=[Depends(open_period)])
 async def approve_all_staged(
     db: DbSession,
     period_id: uuid.UUID,
@@ -86,7 +86,7 @@ async def approve_all_staged(
     return CountResult(count=await transaction_service.approve_all_staged(db, period_id))
 
 
-@router.post("/unapprove-all")
+@router.post("/unapprove-all", dependencies=[Depends(open_period)])
 async def unapprove_all(
     db: DbSession,
     period_id: uuid.UUID,
@@ -94,7 +94,7 @@ async def unapprove_all(
     return CountResult(count=await transaction_service.unapprove_all(db, period_id))
 
 
-@router.post("/reject-all-staged")
+@router.post("/reject-all-staged", dependencies=[Depends(open_period)])
 async def reject_all_staged(
     db: DbSession,
     period_id: uuid.UUID,
@@ -102,7 +102,7 @@ async def reject_all_staged(
     return CountResult(count=await transaction_service.reject_all_staged(db, period_id))
 
 
-@router.post("/clear-all")
+@router.post("/clear-all", dependencies=[Depends(open_period)])
 async def clear_all_transactions(
     db: DbSession,
     period_id: uuid.UUID,
@@ -110,7 +110,7 @@ async def clear_all_transactions(
     return CountResult(count=await transaction_service.clear_all_transactions(db, period_id))
 
 
-@router.patch("/{txn_id}/account")
+@router.patch("/{txn_id}/account", dependencies=[Depends(open_period)])
 async def update_transaction_account(
     db: DbSession,
     period_id: uuid.UUID,

@@ -11,7 +11,7 @@ class Period(Base):
     __tablename__ = "periods"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('open', 'pending_review', 'pending_close', 'closed')",
+            "status IN ('open', 'closed')",
             name="ck_period_status",
         ),
     )

@@ -1,14 +1,12 @@
 import { useState, useRef, useCallback } from 'react'
 import { useParams, Link, useNavigate } from 'react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchPeriodDetail, updatePeriodStatus, stepBackPeriod, reopenPeriod, deletePeriod, orchestrateParseStream, saveBalances } from '../api/periods'
+import { fetchPeriodDetail, reopenPeriod, deletePeriod, orchestrateParseStream, saveBalances } from '../api/periods'
 import { deleteDocument, parseDocument, unpostDocument, setDocumentSourceAccount, uploadDocument } from '../api/documents'
 import { addManualTransactions, clearAllTransactions } from '../api/transactions'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import StatusBadge from '../components/StatusBadge'
-import PeriodStepper from '../components/PeriodStepper'
-import WorkflowHint from '../components/WorkflowHint'
 import Banner from '../components/Banner'
 import EmptyState from '../components/EmptyState'
 import Tabs from '../components/Tabs'
@@ -25,12 +23,10 @@ type ParseSummary = { parsed: number; failed: number; needs_review: number }
 
 type Tab = 'documents' | 'journal' | 'balances' | 'reconcile' | 'lifecycle'
 
-const EDITABLE = (status: string) => status === 'open' || status === 'pending_close'
+const EDITABLE = (status: string) => status === 'open'
 
 const STATUS_HINTS: Record<string, string> = {
-  open: 'Upload and parse all your documents, then enter your stated balances. Advance when everything is parsed and ready for review.',
-  pending_review: 'Open the journal tab to review extracted transactions — approve or remove as needed.',
-  pending_close: 'Post approved journal entries to the ledger from the journal tab. Then run reconciliation and close.',
+  open: 'Upload and parse all your documents, then enter your stated balances. Review, post, reconcile and close when everything is ready.',
   closed: 'This period is closed. All journal entries have been posted to the ledger.',
 }
 
@@ -177,16 +173,6 @@ export default function PeriodDetailPage() {
     onSuccess: () => toast.success('Stated balances saved'),
     onError: (e: Error) => setError(e.message),
   })
-  const advanceStatus = useMutation({
-    mutationFn: (s: string) => updatePeriodStatus(periodId!, s),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
-  })
-  const stepBack = useMutation({
-    mutationFn: () => stepBackPeriod(periodId!),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
-  })
   const reopen = useMutation({
     mutationFn: () => reopenPeriod(periodId!),
     onSuccess: invalidate,
@@ -212,7 +198,7 @@ export default function PeriodDetailPage() {
 
   if (isLoading || !data) return <Layout><p className="muted">Loading…</p></Layout>
 
-  const { documents, accounts, balance_accounts, has_pending_documents, posted_doc_ids, staged_count, approved_count, posted_count, transaction_count, next_status, prev_status } = data
+  const { documents, accounts, balance_accounts, has_pending_documents, posted_doc_ids, staged_count, approved_count, posted_count, transaction_count } = data
 
   return (
     <Layout activePeriod={period}>
@@ -237,14 +223,6 @@ export default function PeriodDetailPage() {
         />
 
         {error && <Banner variant="red" style={{ marginBottom: 16 }}>{error}</Banner>}
-
-        {period && (
-          <div className="mb-4">
-            <PeriodStepper period={period} />
-          </div>
-        )}
-
-        {period && <WorkflowHint period={period} page="detail" />}
 
         <Tabs
           active={activeTab}
@@ -377,7 +355,7 @@ export default function PeriodDetailPage() {
                             Reparse
                           </button>
                         )}
-                        {period?.status === 'pending_close' && posted_doc_ids.includes(doc.document_id) && (
+                        {period?.status === 'open' && posted_doc_ids.includes(doc.document_id) && (
                           <button className="btn btn-secondary btn-sm" disabled={unpost.isPending} onClick={() => ask({ title: 'Unpost document?', message: 'All transactions from this document will be unposted.', confirmLabel: 'Unpost', onConfirm: () => unpost.mutate(doc.document_id) })}>Unpost</button>
                         )}
                         <button className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} disabled={deleteDoc.isPending} onClick={() => ask({ title: 'Delete this document?', message: 'The document and its parsed transactions will be permanently deleted.', danger: true, confirmLabel: 'Delete', onConfirm: () => deleteDoc.mutate(doc.document_id) })}>
@@ -520,24 +498,10 @@ export default function PeriodDetailPage() {
                     <span className="lc-phase-name">{fmtStatus(period.status)}</span>
                   </div>
                   <p className="lc-hint">{STATUS_HINTS[period.status] ?? ''}</p>
-                  {next_status && (
-                    <button className="btn btn-primary lc-advance-btn" disabled={advanceStatus.isPending} onClick={() => advanceStatus.mutate(next_status)}>
-                      <span>{advanceStatus.isPending ? 'Advancing…' : `Advance to ${fmtStatus(next_status)}`}</span>
-                      <span>→</span>
-                    </button>
-                  )}
                   {period.status === 'closed' && (
                     <button className="btn btn-secondary" disabled={reopen.isPending} onClick={() => reopen.mutate()}>
                       Reopen Period
                     </button>
-                  )}
-                  {prev_status && (
-                    <div className="lc-back-row">
-                      <span className="lc-back-label">Need to go back?</span>
-                      <button className="btn btn-ghost btn-sm" disabled={stepBack.isPending} onClick={() => stepBack.mutate()}>
-                        ← Back to {fmtStatus(prev_status)}
-                      </button>
-                    </div>
                   )}
                   <p className="muted mt-4" style={{ fontSize: 11.5 }}>
                     Started {period.period_start}

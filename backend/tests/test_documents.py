@@ -172,13 +172,11 @@ async def test_upload_filename_with_path_traversal_is_contained(
     assert doc.storage_key.count("/") == 1
 
 
-async def test_upload_blocked_when_period_not_open(
+async def test_upload_blocked_when_period_closed(
     client: AsyncClient, session_factory, open_period
 ):
     async with session_factory() as session:
-        await period_service.update_status(
-            session, open_period.period_id, "pending_review"
-        )
+        await period_service.close_period(session, open_period.period_id)
 
     files = {"file": ("statement.pdf", BytesIO(b"%PDF"), "application/pdf")}
     data = {"document_type": "bank_statement"}
@@ -188,7 +186,7 @@ async def test_upload_blocked_when_period_not_open(
         files=files,
     )
     assert response.status_code == 400
-    assert "open period" in response.json()["detail"]
+    assert "closed" in response.json()["detail"].lower()
 
 
 async def test_delete_document(client: AsyncClient, session_factory, open_period, store):

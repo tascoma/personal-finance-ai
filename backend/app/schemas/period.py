@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-PeriodStatus = Literal["open", "pending_review", "pending_close", "closed"]
+PeriodStatus = Literal["open", "closed"]
 
 
 class PeriodCreate(BaseModel):
@@ -14,16 +14,12 @@ class PeriodCreate(BaseModel):
     month: int = Field(ge=1, le=12)
 
 
-class PeriodUpdate(BaseModel):
-    status: PeriodStatus
-
-
 class PeriodRead(BaseModel):
     period_id: uuid.UUID
     period_start: date
     period_end: date
     # The Literal, not a bare `str`: the TypeScript client already narrows this
-    # field to the same four values, so leaving it untyped here meant the client
+    # field to the same values, so leaving it untyped here meant the client
     # asserted a contract the API never enforced.
     status: PeriodStatus
     closed_at: datetime | None
