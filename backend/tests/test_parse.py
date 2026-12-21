@@ -13,6 +13,8 @@ import openpyxl
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -95,6 +97,16 @@ async def session_factory(db_engine):
                     sub_category="Investments",
                     normal_balance="debit",
                     paystub_mapping="CO STK CONT|STOCK PURCH",
+                    is_memo=False,
+                    is_active=True,
+                ),
+                Account(
+                    account_code=400104,
+                    account_name="Employer Stock Contribution",
+                    account_type="Income",
+                    sub_category="Equity Compensation",
+                    normal_balance="credit",
+                    paystub_mapping="CO STK CONT",
                     is_memo=False,
                     is_active=True,
                 ),
@@ -461,6 +473,71 @@ async def test_paystub_with_two_periods_extracts_all_lines(
         rows = (await session.scalars(select(RawTransaction))).all()
     dates = {r.txn_date for r in rows}
     assert dates == {date(2026, 1, 15), date(2025, 12, 31)}
+
+
+def _stock_paystub(*, with_earning: bool = True) -> ExtractedPaystubs:
+    """The employer's stock contribution is printed twice: earned, then put into the stock."""
+    lines = [
+        PaystubLine(label="REGULAR EARNING", amount=Decimal("3000"), kind="earning"),
+        PaystubLine(label="CO STK CONT", amount=Decimal("10.50"), kind="earning"),
+        PaystubLine(label="CO STK CONT", amount=Decimal("10.50"), kind="deduction"),
+        PaystubLine(label="STOCK PURCH", amount=Decimal("70"), kind="deduction"),
+        PaystubLine(label="Net Pay", amount=Decimal("2930"), kind="net_pay"),
+    ]
+    if not with_earning:
+        del lines[1]
+    return ExtractedPaystubs(paystubs=[ExtractedPaystub(
+        pay_date=date(2026, 1, 15), lines=lines, gross_pay=Decimal("3010.50"), net_pay=Decimal("2930"),
+    )])
+
+
+async def _parse_paystub(session_factory, document, monkeypatch, extracted) -> list[RawTransaction]:
+    monkeypatch.setattr(file_readers, "extract_pdf_text", lambda data, name: "stub paystub text")
+    stub_agent(monkeypatch, paystub_agent, AsyncMock(return_value=extracted))
+    async with session_factory() as session:
+        (await session.get(Document, document.document_id)).source_account_code = 100101
+        await parse_service.parse_document(session, document.document_id)
+        await session.commit()
+        return list(await session.scalars(select(RawTransaction)))
+
+
+async def test_paystub_label_on_both_sides_maps_by_side(session_factory, paystub_document, monkeypatch):
+    rows = await _parse_paystub(session_factory, paystub_document, monkeypatch, _stock_paystub())
+    stock = {r.amount: r.suggested_account_code for r in rows if r.description == "CO STK CONT"}
+    assert stock == {Decimal("10.50"): 400104, Decimal("-10.50"): 110102}
+    assert not any(r.is_flagged for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("label", "matches"),
+    [("INS MED U *", True), ("INS MED U PT", True), ("INS MED U", True), ("INS MED UX", False)],
+)
+def test_paystub_wildcard_ending_is_optional(label, matches):
+    assert bool(parse_service._wildcard_to_regex("INS MED U *").match(label)) is matches
+
+
+async def test_unbalanced_paystub_flags_its_net_pay(session_factory, paystub_document, monkeypatch):
+    rows = await _parse_paystub(
+        session_factory, paystub_document, monkeypatch, _stock_paystub(with_earning=False)
+    )
+    assert [r.description for r in rows if r.is_flagged] == ["Net Pay"]
+
+
+@pytest.mark.parametrize("second_try_balances", [True, False])
+async def test_paystub_agent_retries_an_unbalanced_paystub(second_try_balances):
+    """A dropped line goes back to the model once; still off, it's let through for review."""
+    replies = [_stock_paystub(with_earning=False), _stock_paystub(with_earning=second_try_balances)]
+    prompts: list[str] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.append(str(messages[-1]))
+        output = replies[len(prompts) - 1].model_dump(mode="json")
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)])
+
+    result = await paystub_agent.run("stub", model=FunctionModel(reply))
+    assert len(prompts) == 2
+    assert "off by -10.50" in prompts[1]
+    assert result.output == replies[1]
 
 
 # ── PDF statement extraction + scrubbing ─────────────────────────────────────
