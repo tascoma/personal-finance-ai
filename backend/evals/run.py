@@ -32,14 +32,21 @@ def _month(value: str) -> date:
     return datetime.strptime(value, "%Y-%m").date()
 
 
-async def run_classifier(models: list[str], months: list[date] | None, repeat: int) -> None:
+async def run_classifier(
+    models: list[str], months: list[date] | None, repeat: int, aliases: bool = True
+) -> None:
     async with SessionLocal() as db:
         cases, inactive = await classifier_cases(db, months)
     await engine.dispose()
     if not cases:
         raise SystemExit("No posted statement rows in the database for those months.")
+    if not aliases:
+        for case in cases:
+            case.inputs.aliases = ()
     rows = sum(len(c.inputs.rows) + len(c.inputs.matched) for c in cases)
     print(f"{len(cases)} months, {rows} rows ({inactive} left out: posted to an inactive account)")
+    used = len(cases[0].inputs.aliases)
+    print(f"Aliases: {used} names" if used else "Aliases: off")
 
     dataset = Dataset(name="classifier", cases=cases, evaluators=[ClassifierScore()])
     OUT_DIR.mkdir(exist_ok=True)
@@ -68,6 +75,7 @@ async def run_classifier(models: list[str], months: list[date] | None, repeat: i
             print(f"  {case.name} failed: {case.error_message}")
             failed += 1
         name = model.removeprefix("gateway/").replace(":", "_").replace("/", "_")
+        name += "" if aliases else "-no-aliases"
         (OUT_DIR / f"{stamp}-classifier-{name}.json").write_text(json.dumps(wrong, indent=1))
         summary.append((model, total, cost, seconds, failed))
 
@@ -88,12 +96,15 @@ def main() -> None:
     parser.add_argument("--models", default=AGENT_MODEL, help="comma-separated gateway model names")
     parser.add_argument("--months", help="comma-separated YYYY-MM; default all")
     parser.add_argument("--repeat", type=int, default=1, help="runs per month, to see the noise")
+    parser.add_argument(
+        "--no-aliases", action="store_true", help="send real institution names, to compare"
+    )
     args = parser.parse_args()
 
     setup_tracing(get_settings())
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     months = [_month(m.strip()) for m in args.months.split(",")] if args.months else None
-    asyncio.run(run_classifier(models, months, args.repeat))
+    asyncio.run(run_classifier(models, months, args.repeat, aliases=not args.no_aliases))
 
 
 if __name__ == "__main__":

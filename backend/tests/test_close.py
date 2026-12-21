@@ -17,6 +17,8 @@ import openpyxl
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -33,6 +35,7 @@ from app.services import apns as apns_service
 from app.services import classify as classify_service
 from app.services import parse as parse_service
 from app.services import period as period_service
+from app.services import term as term_service
 from app.services.scrub import PrivateTerm
 from app.workflows import close
 from tests.conftest import stub_agent
@@ -1327,3 +1330,47 @@ async def test_journal_page_lists_each_entrys_rows(client, session_factory, open
 
     [entry] = response.json()["entries"]
     assert {t["raw_txn_id"] for t in entry["transactions"]} == {str(earning), str(hsa)}
+
+
+# ── aliases ──────────────────────────────────────────────────────────────────
+
+
+async def test_the_router_sees_aliases_and_still_picks_the_account(
+    session_factory, open_period, store, monkeypatch
+):
+    """The digest and the account list both say "Bank A", so the router can still match them,
+    and neither carries the real institution name."""
+    key = f"{open_period.period_id}/acme.csv"
+    store.files[key] = b"Date,Description,Amount\n1/2/26,ACME BANK ATM FEE,-3.00\n"
+    async with session_factory() as session:
+        (await session.get(Account, 100101)).account_name = "Checking – Acme Bank"
+        await term_service.add_alias(session, "Acme Bank", "Bank A")
+        # A file name carries the short form, so it needs an alias of its own.
+        await term_service.add_alias(session, "Acme", "Bank A")
+        doc = Document(period_id=open_period.period_id, document_type="bank_statement",
+                       file_name="acme.csv", storage_key=key, parse_status="pending")
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+    seen: list[str] = []
+
+    def reply(messages, info):
+        seen.append(str(messages))
+        plan = {"steps": [{"document_id": str(doc.document_id), "resolved_type": "bank_statement",
+                           "type_reason": "Bank A checking.", "resolved_source_account_code": 100101,
+                           "source_account_reason": "Matches Checking – Bank A."}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, plan)])
+
+    monkeypatch.setattr(classify_service, "classify_period", AsyncMock(return_value=0))
+    with router_agent.override(model=FunctionModel(reply)):
+        async with session_factory() as session:
+            result = await _run(session, open_period.period_id)
+
+    assert result.parsed == 1
+    [prompt] = seen
+    assert "Checking – Bank A" in prompt and "Bank A ATM FEE" in prompt
+    assert "Bank A.csv" in prompt
+    assert "ACME" not in prompt.upper()
+    async with session_factory() as session:
+        saved = await session.get(Document, doc.document_id)
+    assert saved.source_account_code == 100101

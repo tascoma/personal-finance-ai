@@ -19,7 +19,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.services import classify, scrub
+from app.services import classify, mask, scrub
 from app.services import history as history_service
 from app.services import term as term_service
 from app.services.history import History
@@ -39,6 +39,7 @@ class ClassifierInputs:
     valid_codes: set[int] = field(default_factory=set)  # active accounts, as in production
     keep_terms: Sequence[str] = ()
     redact_terms: Sequence[PrivateTerm] = ()
+    aliases: mask.Aliases = ()  # as in production; `--no-aliases` clears them
     # id -> scrubbed description, for the misses file. Never the raw text.
     descriptions: dict[str, str] = field(default_factory=dict)
 
@@ -67,6 +68,7 @@ async def classifier_cases(
     coa_table = classify.build_coa_table(accounts)
     keep_terms = [a.account_name for a in accounts if a.account_name]
     redact_terms = await term_service.load(db)
+    aliases = await term_service.load_aliases(db)
 
     rows = (
         await db.execute(
@@ -97,7 +99,7 @@ async def classifier_cases(
     for start, period_rows in by_period.items():
         period = period_rows[0][2]
         history = await history_service.load(
-            db, period.period_id, keep_terms, redact_terms, before=start
+            db, period.period_id, keep_terms, redact_terms, before=start, aliases=aliases
         )
         inputs = ClassifierInputs(
             period_start=start,
@@ -108,6 +110,7 @@ async def classifier_cases(
             valid_codes=set(by_code),
             keep_terms=keep_terms,
             redact_terms=redact_terms,
+            aliases=aliases,
         )
         expected: dict[str, int] = {}
         for txn, source_code, _ in period_rows:

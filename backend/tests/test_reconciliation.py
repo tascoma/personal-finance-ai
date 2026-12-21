@@ -877,6 +877,19 @@ async def test_ledger_text_is_scrubbed(session_factory):
     assert "123456789012" not in lines[0].description
 
 
+async def test_ledger_text_is_masked(session_factory):
+    period = await _make_period(session_factory, 2026, 4)
+    await _post_journal_lines(
+        session_factory, period, [(520101, Decimal("1"), _ZERO), (100101, _ZERO, Decimal("1"))],
+        description="Transfer to ACME BANK",
+    )
+    async with session_factory() as s:
+        s.add(Term(term="Acme Bank", kind="alias", alias="Bank A", source="user"))
+        await s.commit()
+        lines = await account_activity.account_ledger_lines(s, period.period_id, 100101)
+    assert lines[0].description == "Transfer to Bank A"
+
+
 async def test_ledger_text_has_private_terms_removed(session_factory):
     period = await _make_period(session_factory, 2026, 4)
     await _post_journal_lines(

@@ -14,7 +14,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import history as history_service
-from app.services import scrub
+from app.services import mask, scrub
 from app.services import term as term_service
 from app.services.scrub import PrivateTerm
 
@@ -68,7 +68,8 @@ async def classify_period(
     ]
     keep_terms = [a.account_name for a in all_accounts if a.account_name]
     redact_terms = await term_service.load(db)
-    history = await history_service.load(db, period_id, keep_terms, redact_terms)
+    aliases = await term_service.load_aliases(db)
+    history = await history_service.load(db, period_id, keep_terms, redact_terms, aliases=aliases)
 
     matched = 0
     txn_inputs: list[TxnInput] = []
@@ -99,7 +100,7 @@ async def classify_period(
         return matched
 
     coa_table = build_coa_table(all_accounts)
-    deps = ClassifierDeps(history=history)
+    deps = ClassifierDeps(history=history, aliases=aliases)
     eligible_by_short_id: dict[str, RawTransaction] = {
         t.raw_txn_id.hex[:8]: t for t in eligible
     }
@@ -116,7 +117,7 @@ async def classify_period(
         # validated against valid_codes below — an out-of-range code is flagged, not posted.
         # `_format_txn_inputs` also redacts identifiers out of each description; the
         # round trip is keyed on `id`, never on the description text.
-        user_prompt = classifier_prompt(coa_table, batch, keep_terms, redact_terms)
+        user_prompt = mask.for_llm(classifier_prompt(coa_table, batch, keep_terms, redact_terms), aliases)
         async with limit:
             logger.info(
                 "Classifying batch %d/%d (%d txns) for period %s",
@@ -137,7 +138,7 @@ async def classify_period(
                     len(batches),
                 )
                 raise AgentError("classifier failed") from exc
-        suggestions = result.output.suggestions
+        suggestions = mask.restore(result.output.suggestions, aliases)
         logger.info("Batch %d/%d returned %d suggestions", batch_num, len(batches), len(suggestions))
         return suggestions
 

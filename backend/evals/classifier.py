@@ -12,6 +12,7 @@ from pydantic_evals.evaluators import Evaluator, EvaluatorContext
 from app.agents.classifier import classifier_agent
 from app.agents.deps import ClassifierDeps
 from app.agents.models import get_model
+from app.services import mask
 from app.services.classify import CONFIDENCE_FLAG_THRESHOLD, classifier_prompt
 from evals.build import AnswerKey, ClassifierInputs
 
@@ -43,12 +44,15 @@ async def classify_month(
     """Run the month's rows through the classifier in production's batches. A failed batch is
     counted, not raised, so one bad response doesn't end a sweep."""
     run = ClassifierRun()
-    deps = ClassifierDeps(history=inputs.history)
+    deps = ClassifierDeps(history=inputs.history, aliases=inputs.aliases)
     model = get_model(model_name)
     started = time.perf_counter()
 
     async def one(batch) -> None:
-        prompt = classifier_prompt(inputs.coa_table, batch, inputs.keep_terms, inputs.redact_terms)
+        prompt = mask.for_llm(
+            classifier_prompt(inputs.coa_table, batch, inputs.keep_terms, inputs.redact_terms),
+            inputs.aliases,
+        )
         async with limit:
             try:
                 result = await classifier_agent.run(prompt, model=model, deps=deps)

@@ -508,6 +508,31 @@ async def test_pdf_statement_parses_rows_and_scrubs_the_prompt(
     assert doc.llm_model is not None
 
 
+async def test_pdf_statement_prompt_is_masked_and_rows_are_saved_with_real_names(
+    session_factory, statement_pdf_document, monkeypatch
+):
+    async with session_factory() as session:
+        session.add(Term(term="Acme Bank", kind="alias", alias="Bank A", source="user"))
+        await session.commit()
+    monkeypatch.setattr(
+        file_readers, "extract_pdf_text", lambda data, name: "ACME BANK STATEMENT\n01/05 ACME BANK FEE 3.00\n"
+    )
+    extractor = AsyncMock(return_value=ExtractedStatement(
+        transactions=[ExtractedTxn(txn_date=date(2026, 1, 5), description="Bank A FEE", amount=-3.00)]
+    ))
+    stub_agent(monkeypatch, statement_agent, extractor)
+
+    async with session_factory() as session:
+        await parse_service.parse_document(session, statement_pdf_document.document_id)
+        await session.commit()
+
+    prompt = extractor.await_args.args[0]
+    assert "ACME" not in prompt.upper() and "01/05 Bank A FEE 3.00" in prompt
+    async with session_factory() as session:
+        rows = (await session.scalars(select(RawTransaction))).all()
+    assert [r.description for r in rows] == ["Acme Bank FEE"]
+
+
 async def test_chart_of_accounts_names_survive_the_scrub(
     session_factory, statement_pdf_document, monkeypatch
 ):

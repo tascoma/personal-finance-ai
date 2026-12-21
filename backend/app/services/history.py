@@ -2,7 +2,7 @@
 
 Loaded once per classify run with one query, then read in memory. The classifier's batches run
 concurrently and can't share the request's session, so its `past_classifications` tool reads this
-instead of querying. Descriptions are scrubbed here, so what the tool returns is safe to send.
+instead of querying. Descriptions are scrubbed and masked here, so what the tool returns is safe to send.
 """
 
 import uuid
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.account import Account
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.services import scrub
+from app.services import mask, scrub
 from app.services.parse import normalize_description
 from app.services.scrub import PrivateTerm
 
@@ -71,6 +71,7 @@ async def load(
     keep_terms: Sequence[str] = (),
     redact_terms: Sequence[PrivateTerm] = (),
     before: date | None = None,
+    aliases: mask.Aliases = (),
 ) -> History:
     """Posted rows from every other period, one group per description and account.
 
@@ -105,11 +106,14 @@ async def load(
             key=key,
             is_active=is_active,
             row=PastClassification(
-                description=scrub.for_llm(
-                    description, "description", keep_terms=keep_terms, redact_terms=redact_terms
-                )[0],
+                description=mask.for_llm(
+                    scrub.for_llm(
+                        description, "description", keep_terms=keep_terms, redact_terms=redact_terms
+                    )[0],
+                    aliases,
+                ),
                 account_code=code,
-                account_name=name,
+                account_name=mask.for_llm(name, aliases),
                 times_posted=count,
                 last_posted=last,
             ),

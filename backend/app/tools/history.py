@@ -7,6 +7,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from app.agents.deps import ClassifierDeps
+from app.services import mask
 from app.services.history import PastClassification
 
 
@@ -20,7 +21,7 @@ async def past_classifications(
         merchant: The merchant or payee name from the description, without reference
             numbers, store numbers or dates, e.g. "AMAZON MKTPL" or "SHELL OIL".
     """
-    return ctx.deps.history.search(merchant)
+    return ctx.deps.history.search(mask.restore(merchant, ctx.deps.aliases))
 
 
 # What an agent registers, with `toolsets=[history_toolset]`. Reads memory, not the database,

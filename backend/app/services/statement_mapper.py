@@ -34,7 +34,7 @@ from typing import Any
 from app.agents.models import AGENT_MODEL, get_model
 from app.agents.schema_mapper import ResolvedColumns, schema_mapper_agent
 from app.agents.statement import ExtractedTxn
-from app.services import scrub
+from app.services import mask, scrub
 from app.services.file_readers import ParseError
 from app.services.scrub import PrivateTerm, is_sensitive_column, normalize_header, redact_columns
 
@@ -426,6 +426,7 @@ async def _to_transactions_async(
     headers: Sequence[str],
     data_rows: Sequence[Sequence[Any]],
     redact_terms: Sequence[PrivateTerm] = (),
+    aliases: mask.Aliases = (),
 ) -> tuple[list[ExtractedTxn], bool]:
     """Resolve the layout, falling back to the agent. Returns (txns, used_llm)."""
     mapping = _resolve_columns(headers)
@@ -433,24 +434,26 @@ async def _to_transactions_async(
         return _apply_mapping(mapping, headers, data_rows), False
 
     logger.info("No deterministic column mapping for %s — asking the schema mapper", list(headers))
-    prompt = _build_schema_prompt(headers, data_rows, redact_terms)
-    resolved = (await schema_mapper_agent.run(prompt, model=get_model(AGENT_MODEL))).output
+    prompt = mask.for_llm(_build_schema_prompt(headers, data_rows, redact_terms), aliases)
+    resolved = mask.restore(
+        (await schema_mapper_agent.run(prompt, model=get_model(AGENT_MODEL))).output, aliases
+    )
     mapping = _mapping_from_agent(resolved, headers)
     logger.info("Schema mapper resolved %s (%s)", mapping, resolved.reason)
     return _apply_mapping(mapping, headers, data_rows), True
 
 
 async def csv_to_transactions_async(
-    rows: list[dict[str, str]], redact_terms: Sequence[PrivateTerm] = ()
+    rows: list[dict[str, str]], redact_terms: Sequence[PrivateTerm] = (), aliases: mask.Aliases = ()
 ) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No CSV rows to map")
-    return await _to_transactions_async(*_headers_and_rows(rows), redact_terms)
+    return await _to_transactions_async(*_headers_and_rows(rows), redact_terms, aliases)
 
 
 async def xlsx_to_transactions_async(
-    rows: list[list[Any]], redact_terms: Sequence[PrivateTerm] = ()
+    rows: list[list[Any]], redact_terms: Sequence[PrivateTerm] = (), aliases: mask.Aliases = ()
 ) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No XLSX rows to map")
-    return await _to_transactions_async(*_xlsx_headers_and_rows(rows), redact_terms)
+    return await _to_transactions_async(*_xlsx_headers_and_rows(rows), redact_terms, aliases)

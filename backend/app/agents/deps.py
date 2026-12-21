@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.history import History
+from app.services.mask import Aliases
 
 
 @dataclass(frozen=True)
@@ -26,3 +27,6 @@ class ClassifierDeps:
     # Posted history, loaded and scrubbed once per run. Data, not a session: the classifier's
     # batches run concurrently, and an `AsyncSession` can't be shared between tasks.
     history: History
+    # The tool masks nothing itself (`history` is masked when loaded); it restores the merchant
+    # the model asks for, so the search runs on real descriptions.
+    aliases: Aliases = ()
