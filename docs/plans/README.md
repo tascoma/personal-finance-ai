@@ -10,11 +10,15 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Document storage](completed/document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](completed/supabase-auth.md) | Done (released to prod 2026-12-19) |
 | [Close workflow](completed/close-workflow.md) | Done (on prod 2026-12-20) |
-| [Agent evals](agent-evals.md) | In progress (step 0 on prod 2026-12-20) |
+| [Agent evals](agent-evals.md) | In progress (step 1 done 2026-12-21; step 2 next) |
+| [Assistant](assistant.md) | Planned |
+| [Plaid](plaid.md) | Planned (production access to decide) |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work. When a plan is done, move it to [`completed/`](completed/) in that pull request and point its links there.
 
-Order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](completed/document-storage.md)).
+Order now: agent evals steps 1–2 first, because the assistant's model choice and its eval (assistant step 6) reuse the harness and the per-agent model map. Then the assistant. Plaid last, unless you decide early that production access is worth it: then apply to Plaid while the assistant is built, and do Plaid's sandbox steps whenever there's a gap.
+
+Earlier order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](completed/document-storage.md)).
 
 ## Checklist
 
@@ -98,10 +102,26 @@ Not scheduled.
 - [x] 6. One close interface (#74, staging 2026-12-20; closed November in the browser)
 - [x] 7. Docs (#75), a month closed on staging, prod (2026-12-20)
 
-**Agent evals** ([plan](agent-evals.md)), after close 0a
+**Agent evals** ([plan](agent-evals.md))
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
-- [ ] 1. Harness and classifier eval
+- [x] 1. Harness and classifier eval
 - [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
 - [ ] 3. Router and extractor evals, month replay
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
+
+**Assistant** ([plan](assistant.md)), after agent evals step 2
+- [ ] 1. Chat plumbing: tables, service, streaming routes
+- [ ] 2. Floating button and chat panel
+- [ ] 3. Read tools and `answer-from-the-books` skill
+- [ ] 4. Forecast service, tools and skill
+- [ ] 5. Writes with approval, `chart-of-accounts` skill
+- [ ] 6. Chat eval and model choice
+
+**Plaid** ([plan](plaid.md))
+- [ ] 0. Decide on production access and check institution support
+- [ ] 1. Linking (sandbox)
+- [ ] 2. Balances suggested in the Balances step
+- [ ] 3. Transaction sync into the close
+- [ ] 4. Modified and removed transactions
+- [ ] 5. Production keys and a month closed from Plaid

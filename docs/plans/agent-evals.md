@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; steps 1–5 are next. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 is next. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
@@ -108,6 +108,18 @@ Each step is one PR.
    - **Rows already in the database stay empty.** Their suggestion was overwritten when you edited them, so there's nothing to backfill.
    - **The accuracy query:** `select ai_model, avg((ai_account_code = suggested_account_code)::int) from raw_transactions where status = 'posted' and ai_account_code is not null group by ai_model`.
 1. **Harness and classifier eval.** `evals/build.py` (classifier cases from the local DB, month by month), `evals/classifier.py`, `evals/run.py`. A baseline report for Haiku. Needs close step 0a (scrubbing).
+   Done on branch `feat/evals-classifier`, with these choices:
+   - **Cases are built in memory on every run, not written to a folder.** Building all 11 months takes about a second, and nothing with your transactions lands on disk. Only the misses file does (scrubbed descriptions), in the gitignored `backend/evals/out/`.
+   - **History is cut off with `history.load(..., before=period_start)`.** That's the one app change, and production doesn't pass it. `classify.classifier_prompt` is now public so the eval sends exactly production's prompt.
+   - **Only bank and card rows** (753). Paystub and mortgage rows are mapped in code.
+   - **Rows history matches in code are scored apart** (`hist`) and never reach the model, as in production. `model` accuracy is what a model sweep compares.
+   - **Baseline, Haiku, 2026-12-21** (`python -m evals.run classifier`, 11 months):
+
+     | Rows | All | Model rows | History rows | Confident | Flagged | Cost |
+     |---|---|---|---|---|---|---|
+     | 753 | 76.5% | 61.7% (of 415) | 94.7% (of 338) | 80.4% | 50.8% | $0.08 |
+
+     Most model misses are between the spending accounts: Fuel posted as Groceries (28), Dining Out as Groceries (16), Household Supplies as Groceries (13), Groceries as Dining Out (10), Personal Care as Groceries (8). That's the Walmart and Sam's Club pattern, and a target for step 4.
 2. **Model sweep for the classifier.** `evals/models.py` with the approved providers' catalog and prices. Screen, then confirm, then pick the cheapest model that meets the best score. Add the per-agent model map. Check that staging's classify results match the eval.
 3. **Router and extractor evals, and the month replay.** Cases from the originals folder (the same one the scrub coverage check uses). Sweep models for each. Add the end-to-end month replay that structural changes are judged by.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
@@ -127,7 +139,7 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 ## Left to do
 
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
-- [ ] 1. Harness and classifier eval (after close 0a)
+- [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
 - [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
 - [ ] 3. Router and extractor evals, month replay
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)

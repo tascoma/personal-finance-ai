@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
+from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.services import scrub
 from app.services.parse import normalize_description
@@ -69,13 +70,18 @@ async def load(
     period_id: uuid.UUID,
     keep_terms: Sequence[str] = (),
     redact_terms: Sequence[PrivateTerm] = (),
+    before: date | None = None,
 ) -> History:
-    """Posted rows from every other period, one group per description and account."""
+    """Posted rows from every other period, one group per description and account.
+
+    `before` keeps only periods that start before that date. The evals replay a month with it,
+    so the classifier sees only the history that existed then.
+    """
     # The SQL twin of `parse.normalize_description`: collapse whitespace, trim, lowercase.
     normalized = func.lower(
         func.trim(func.regexp_replace(RawTransaction.description, r"\s+", " ", "g"))
     )
-    rows = await db.execute(
+    query = (
         select(
             normalized,
             func.min(RawTransaction.description),
@@ -89,6 +95,11 @@ async def load(
         .where(RawTransaction.status == "posted", RawTransaction.period_id != period_id)
         .group_by(normalized, Account.account_code, Account.account_name, Account.is_active)
     )
+    if before is not None:
+        query = query.join(Period, Period.period_id == RawTransaction.period_id).where(
+            Period.period_start < before
+        )
+    rows = await db.execute(query)
     return History([
         _Group(
             key=key,
