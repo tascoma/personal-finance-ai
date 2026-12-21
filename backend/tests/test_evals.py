@@ -371,7 +371,7 @@ def test_a_split_description_never_counts_as_confident():
 
 def _router_inputs() -> router_eval.RouterInputs:
     return router_eval.RouterInputs(
-        period_start=date(2026, 3, 1), prompt="docs", paid_from=100101,
+        period_start=date(2026, 3, 1), prompt="docs", from_books={"mortgage_statement": 100101},
         account_types={100101: "Asset", 200101: "Liability", 210102: "Liability"},
     )
 
@@ -384,7 +384,7 @@ async def test_route_month_settles_a_mortgage_on_the_paying_account():
             {"document_id": str(card), "resolved_type": "credit_card", "type_reason": "t",
              "resolved_source_account_code": 200101},
             {"document_id": str(mortgage), "resolved_type": "mortgage_statement", "type_reason": "t",
-             "resolved_source_account_code": 210102},  # the loan: settled to the payer
+             "resolved_source_account_code": 210102},  # the loan: the books name the payer
         ]})])
 
     with router_agent.override(model=FunctionModel(reply)):

@@ -297,14 +297,14 @@ async def ingest(
     # terms, so it stays sequential: a term found in one document is redacted from
     # the next before any model sees either.
     outcomes: list[tuple[Document, str, parse_service.Job | dict]] = []
-    paid_from = await route_service.last_mortgage_payer(db, period.period_start)
+    from_books = await route_service.sources_from_books(db, period.period_start)
     account_types = {code: a.account_type for code, a in accounts_by_code.items()}
     for step in plan.steps:
         doc = docs_by_id.get(step.document_id)
         if doc is None:
             logger.warning("Router returned unknown document_id %s — skipping", step.document_id)
             continue
-        step = route_service.settle_mortgage_source(step, account_types, paid_from)
+        step = route_service.settle_source(step, account_types, from_books)
         if not _apply_routing(doc, step, accounts_by_code) and step.resolved_type != "opening_balances":
             logger.warning(
                 "Document %s (%s) needs review: orchestrator could not resolve a source account "

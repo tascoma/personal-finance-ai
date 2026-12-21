@@ -138,34 +138,51 @@ def routing_prompt(digests: list[DocumentDigest], accounts: list[AccountChoice])
     return "\n\n---\n\n".join(blocks)
 
 
-async def last_mortgage_payer(db: AsyncSession, before: date) -> int | None:
-    """The asset account the latest mortgage statement before `before` was paid from."""
-    return await db.scalar(
-        select(Document.source_account_code)
+# The kind of account each document type's source account must be. A type not listed
+# (investment, opening balances) is taken as the router names it.
+SOURCE_ACCOUNT_TYPE = {
+    "bank_statement": "Asset",
+    "paystub": "Asset",
+    "mortgage_statement": "Asset",
+    "credit_card": "Liability",
+}
+
+
+async def sources_from_books(db: AsyncSession, before: date) -> dict[str, int]:
+    """Each document type whose every earlier document used one source account, and that account.
+
+    Only periods starting before `before` count, so a wrong account this month can't vouch for
+    itself, and the router eval can replay a month without seeing later ones.
+    """
+    rows = await db.execute(
+        select(Document.document_type, Document.source_account_code)
         .join(Period, Period.period_id == Document.period_id)
-        .join(Account, Account.account_code == Document.source_account_code)
-        .where(
-            Document.document_type == "mortgage_statement",
-            Account.account_type == "Asset",
-            Period.period_start < before,
-        )
-        .order_by(Period.period_start.desc())
-        .limit(1)
+        .where(Document.source_account_code.is_not(None), Period.period_start < before)
+        .distinct()
     )
+    seen: dict[str, set[int]] = {}
+    for document_type, code in rows:
+        seen.setdefault(document_type, set()).add(code)
+    return {t: next(iter(codes)) for t, codes in seen.items() if len(codes) == 1}
 
 
-def settle_mortgage_source(
-    step: DocumentPlan, account_types: dict[int, str], paid_from: int | None
+def settle_source(
+    step: DocumentPlan, account_types: dict[int, str], from_books: dict[str, int]
 ) -> DocumentPlan:
-    """A mortgage statement is paid from an asset account, never the loan itself. Unless the
-    router named an asset account, use the one the last mortgage statement was paid from."""
-    if step.resolved_type != "mortgage_statement":
+    """The source account: the books' answer for the type if they have one, else the router's.
+
+    Either way it must be the right kind of account for the type (a card statement on a
+    liability, the others on an asset); otherwise it is left blank for review, never guessed.
+    """
+    code, reason = step.resolved_source_account_code, step.source_account_reason
+    if step.resolved_type in from_books:
+        code = from_books[step.resolved_type]
+        reason = f"every earlier {step.resolved_type} used this account"
+    expected = SOURCE_ACCOUNT_TYPE.get(step.resolved_type)
+    if code is not None and expected and account_types.get(code) != expected:
+        article = "an" if expected == "Asset" else "a"
+        reason = f"{code} is not {article} {expected.lower()} account, which a {step.resolved_type} needs"
+        code = None
+    if (code, reason) == (step.resolved_source_account_code, step.source_account_reason):
         return step
-    if account_types.get(step.resolved_source_account_code or 0) == "Asset":
-        return step
-    return step.model_copy(
-        update={
-            "resolved_source_account_code": paid_from,
-            "source_account_reason": "the account the last mortgage statement was paid from",
-        }
-    )
+    return step.model_copy(update={"resolved_source_account_code": code, "source_account_reason": reason})

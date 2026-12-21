@@ -2,8 +2,8 @@
 
 Each document is read from the originals folder (`<folder>/<MM>_<Month>/<file name>`), peeked,
 scrubbed and masked exactly as `close` does, and nothing is written to disk. The answer key is the
-type and source account each document ended up with. A mortgage statement's source account goes
-through `settle_mortgage_source`, as in production, with only earlier periods to draw on.
+type and source account each document ended up with. Every source account goes through
+`settle_source`, as in production, with only earlier periods to draw on.
 """
 
 import logging
@@ -39,7 +39,7 @@ class RouterInputs:
     period_start: date
     prompt: str  # scrubbed and masked, as sent
     account_types: dict[int, str]
-    paid_from: int | None  # the last mortgage payer before this period
+    from_books: dict[str, int]  # each type's one source account in earlier periods
     aliases: mask.Aliases = ()
     names: dict[str, str] = field(default_factory=dict)  # id -> scrubbed file name
 
@@ -109,7 +109,7 @@ async def router_cases(
             period_start=start,
             prompt=mask.for_llm(route_service.routing_prompt(digests, choices), ctx.aliases),
             account_types=account_types,
-            paid_from=await route_service.last_mortgage_payer(db, start),
+            from_books=await route_service.sources_from_books(db, start),
             aliases=ctx.aliases,
             names={str(d.document_id): g.file_name for d, g in zip(found, digests, strict=True)},
         )
@@ -130,7 +130,7 @@ async def route_month(inputs: RouterInputs, model_name: str) -> RouterRun:
         return run
     plan = mask.restore(result.output, inputs.aliases)
     for step in plan.steps:
-        step = route_service.settle_mortgage_source(step, inputs.account_types, inputs.paid_from)
+        step = route_service.settle_source(step, inputs.account_types, inputs.from_books)
         run.plans[str(step.document_id)] = (step.resolved_type, step.resolved_source_account_code)
     run.input_tokens = result.usage.input_tokens
     run.output_tokens = result.usage.output_tokens
