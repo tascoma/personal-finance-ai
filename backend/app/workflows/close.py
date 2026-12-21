@@ -54,10 +54,10 @@ from app.services import apns as apns_service
 from app.services import classify as classify_service
 from app.services import document as document_service
 from app.services import journal as journal_service
+from app.services import mask, scrub
 from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
-from app.services import scrub
 from app.services import stated_balance as stated_balance_service
 from app.services import transaction as transaction_service
 from app.services.document import mark_parse_failed, read_file
@@ -366,8 +366,10 @@ async def ingest(
     yield {"event": "planning"}
 
     try:
-        prompt = _routing_prompt(digests, account_choices)
-        plan: RoutingPlan = (await router_agent.run(prompt, model=get_model(AGENT_MODEL))).output
+        prompt = mask.for_llm(_routing_prompt(digests, account_choices), ctx.aliases)
+        plan: RoutingPlan = mask.restore(
+            (await router_agent.run(prompt, model=get_model(AGENT_MODEL))).output, ctx.aliases
+        )
     except Exception as exc:
         logger.exception("Router agent failed for period %s", period_id)
         yield {"event": "error", "message": "Orchestration agent failed"}

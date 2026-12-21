@@ -22,6 +22,7 @@ from app.models.raw_transaction import RawTransaction
 from app.services import classify as classify_service
 from app.services import history as history_service
 from app.services import period as period_service
+from app.services import term as term_service
 from app.services import transaction as transaction_service
 from app.services.scrub import PrivateTerm
 from tests.conftest import stub_agent
@@ -696,3 +697,49 @@ async def test_classify_records_a_history_match_once(session_factory, statement_
     assert updated.ai_account_code == 520101
     assert updated.ai_confidence == Decimal("0.950")
     assert updated.ai_model == classify_service.HISTORY_MODEL
+
+
+# ── aliases ───────────────────────────────────────────────────────────────────
+
+
+async def test_a_classify_run_sends_no_real_institution_names(
+    session_factory, statement_doc, open_period, monkeypatch
+):
+    """With aliases set, the chart of accounts, the rows and the tool results the model sees
+    carry aliases, and the history tool still searches the real names."""
+    async with session_factory() as session:
+        (await session.get(Account, 100101)).account_name = "Checking – Acme Bank"
+        await term_service.add_alias(session, "Acme Bank", "Bank A")
+        await term_service.add_alias(session, "Globex Brokerage", "Broker A")
+        await session.commit()
+    await _post_rows(session_factory, 12, [("TRANSFER TO GLOBEX BROKERAGE", 520101, 2)])
+    txn = await _add_staged_txn(session_factory, statement_doc, "GLOBEX BROKERAGE XFER", Decimal("-50.00"))
+    short_id = txn.raw_txn_id.hex[:8]
+    seen: list[str] = []
+    steps = iter([
+        [("past_classifications", {"merchant": "Broker A"})],
+        [(None, {"suggestions": [{"id": short_id, "account_code": 520101, "confidence": 0.9,
+                                  "reasoning": "Broker A transfers go here."}]})],
+    ])
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(str(messages))
+        return ModelResponse(parts=[
+            ToolCallPart(name or info.output_tools[0].name, args, tool_call_id=f"c{len(seen)}-{i}")
+            for i, (name, args) in enumerate(next(steps))
+        ])
+
+    with classifier_agent.override(model=FunctionModel(reply)):
+        async with session_factory() as session:
+            assert await classify_service.classify_period(session, open_period.period_id) == 1
+            await session.commit()
+
+    assert "Checking – Bank A" in seen[0] and "Broker A XFER" in seen[0]
+    # The tool searched the real name, found the history row, and it went back aliased.
+    assert "TRANSFER TO Broker A" in seen[1]
+    for text in seen:
+        assert "ACME" not in text.upper() and "GLOBEX" not in text.upper()
+    # And the suggestion is saved as usual.
+    async with session_factory() as session:
+        saved = await session.get(RawTransaction, txn.raw_txn_id)
+    assert saved.suggested_account_code == 520101

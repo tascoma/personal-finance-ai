@@ -35,7 +35,7 @@ from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
-from app.services import scrub
+from app.services import mask, scrub
 from app.services import term as term_service
 from app.services.document import read_file
 from app.services.file_readers import (
@@ -67,15 +67,17 @@ class ParseContext:
     `keep_terms` are the active account names, which must survive redaction: the
     router matches a statement to its account on the institution or product name.
     `redact_terms` grows as `prepare` learns terms from each document.
+    `aliases` mask institution names in what a model sees (`mask.for_llm`).
     """
 
     keep_terms: list[str]
     redact_terms: list[PrivateTerm]
     paystub_rules: list[tuple[re.Pattern[str], int]]
+    aliases: mask.Aliases = ()
 
 
 async def load_context(db: AsyncSession) -> ParseContext:
-    """One query for the chart of accounts and one for the private terms."""
+    """One query for the chart of accounts, one for the private terms and one for aliases."""
     accounts = (await db.scalars(select(Account).order_by(Account.account_code))).all()
     return ParseContext(
         keep_terms=[a.account_name for a in accounts if a.is_active and a.account_name],
@@ -85,6 +87,7 @@ async def load_context(db: AsyncSession) -> ParseContext:
             for a in accounts
             if a.paystub_mapping
         ],
+        aliases=await term_service.load_aliases(db),
     )
 
 
@@ -192,7 +195,7 @@ async def prepare(
         # so it's caught everywhere from now on, unlabelled mentions included.
         ctx.redact_terms.extend(await term_service.learn(db, report.detected, ctx.keep_terms))
         logger.info("Scrubbed %s %s: %s", _PDF_TYPES.get(doc_type, "statement"), name, report.summary())
-        job.llm_text = scrubbed
+        job.llm_text = mask.for_llm(scrubbed, ctx.aliases)
     return job
 
 
@@ -206,9 +209,9 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
 
     if doc_type == "paystub":
         logger.debug("Extracting paystub via LLM: %s", job.file_name)
-        extracted: ExtractedPaystubs = (
-            await paystub_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
-        ).output
+        extracted: ExtractedPaystubs = mask.restore(
+            (await paystub_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+        )
         for paystub in extracted.paystubs:
             paystub.lines = [line for line in paystub.lines if line.amount != 0]
         return Extraction(
@@ -218,9 +221,9 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
 
     if doc_type == "mortgage_statement":
         logger.debug("Extracting mortgage statement via LLM: %s", job.file_name)
-        extracted_mortgage: ExtractedMortgage = (
-            await mortgage_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
-        ).output
+        extracted_mortgage: ExtractedMortgage = mask.restore(
+            (await mortgage_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+        )
         return Extraction(
             _prepare_mortgage_lines(extracted_mortgage), AGENT_MODEL, extracted_mortgage.principal_balance
         )
@@ -230,22 +233,26 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
     # header row itself is unrecognized, so `llm_model` is set only if that happened.
     if decoded.csv_rows is not None:
         logger.debug("Parsing CSV statement: %s", job.file_name)
-        txns, used_llm = await csv_to_transactions_async(decoded.csv_rows, ctx.redact_terms)
+        txns, used_llm = await csv_to_transactions_async(
+            decoded.csv_rows, ctx.redact_terms, ctx.aliases
+        )
         return Extraction(
             _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
         )
 
     if decoded.xlsx_rows is not None:
         logger.debug("Parsing XLSX statement: %s", job.file_name)
-        txns, used_llm = await xlsx_to_transactions_async(decoded.xlsx_rows, ctx.redact_terms)
+        txns, used_llm = await xlsx_to_transactions_async(
+            decoded.xlsx_rows, ctx.redact_terms, ctx.aliases
+        )
         return Extraction(
             _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
         )
 
     logger.debug("Extracting PDF statement via LLM: %s", job.file_name)
-    extracted_stmt: ExtractedStatement = (
-        await statement_agent.run(job.llm_text, model=get_model(AGENT_MODEL))
-    ).output
+    extracted_stmt: ExtractedStatement = mask.restore(
+        (await statement_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+    )
     return Extraction(_prepare_statement_txns(extracted_stmt.transactions), AGENT_MODEL)
 
 

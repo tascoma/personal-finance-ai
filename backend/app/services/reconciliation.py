@@ -37,6 +37,8 @@ from app.schemas.reconciliation import (
     TempAccountPreview,
 )
 from app.services import journal as journal_service
+from app.services import mask
+from app.services import term as term_service
 
 logger = logging.getLogger(__name__)
 
@@ -640,7 +642,8 @@ async def analyze_gaps(db: AsyncSession, period: Period) -> ReconciliationAnalys
     gaps = await build_account_gaps(db, period)
     if not gaps:
         return None
-    prompt = "\n".join(gap.model_dump_json() for gap in gaps)
+    aliases = await term_service.load_aliases(db)
+    prompt = mask.for_llm("\n".join(gap.model_dump_json() for gap in gaps), aliases)
     try:
         result = await reconciliation_agent.run(
             prompt,
@@ -650,7 +653,7 @@ async def analyze_gaps(db: AsyncSession, period: Period) -> ReconciliationAnalys
     except Exception as exc:
         logger.exception("Reconciliation agent failed for period %s", period.period_id)
         raise AgentError("reconciliation analysis failed") from exc
-    return result.output
+    return mask.restore(result.output, aliases)
 
 
 async def build_page(

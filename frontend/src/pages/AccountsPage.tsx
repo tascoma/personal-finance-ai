@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchAccounts, createAccount, updateAccount } from '../api/accounts'
-import { listTerms, createTerm, deleteTerm } from '../api/terms'
+import { listTerms, createTerm, createAlias, deleteTerm } from '../api/terms'
 import Layout from '../components/Layout'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
@@ -55,6 +55,18 @@ export default function AccountsPage() {
     mutationFn: (term: string) => createTerm(term),
     onSuccess: () => { setNewTerm(''); setTermError(null); qc.invalidateQueries({ queryKey: ['terms'] }) },
     onError: (e: Error) => setTermError(e.message),
+  })
+  const privateTerms = terms.filter((t) => t.kind !== 'alias')
+  const aliases = terms.filter((t) => t.kind === 'alias')
+  // The list comes oldest first: the first name for an alias is the one it turns back into.
+  const mainNames = new Set(aliases.filter((t, i) => aliases.findIndex((o) => o.alias === t.alias) === i).map((t) => t.id))
+  const [newAliasName, setNewAliasName] = useState('')
+  const [newAlias, setNewAlias] = useState('')
+  const [aliasError, setAliasError] = useState<string | null>(null)
+  const addAliasMut = useMutation({
+    mutationFn: ({ name, alias }: { name: string; alias: string }) => createAlias(name, alias),
+    onSuccess: () => { setNewAliasName(''); setNewAlias(''); setAliasError(null); qc.invalidateQueries({ queryKey: ['terms'] }) },
+    onError: (e: Error) => setAliasError(e.message),
   })
   const deleteTermMut = useMutation({
     mutationFn: (id: string) => deleteTerm(id),
@@ -244,14 +256,73 @@ export default function AccountsPage() {
           <button type="submit" className="btn btn-primary btn-sm" disabled={addTermMut.isPending}>Add</button>
         </form>
         {termError && <p className="color-red">{termError}</p>}
-        {terms.length > 0 && (
+        {privateTerms.length > 0 && (
           <div className="tbl-scroll">
             <table className="tbl">
               <tbody>
-                {terms.map((t) => (
+                {privateTerms.map((t) => (
                   <tr key={t.id}>
                     <td className="mono">{t.display}</td>
                     <td><span className="badge muted">{t.source === 'user' ? 'Added by you' : 'Found on a document'}</span></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--red)' }}
+                        aria-label={`Delete ${t.display}`}
+                        onClick={() => deleteTermMut.mutate(t.id)}
+                      >Delete</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="card" style={{ marginTop: 24, padding: 16 }}>
+        <h2 style={{ marginTop: 0 }}>Aliases</h2>
+        <p className="muted">Banks, brokers and your employer are shown to the AI under an alias (Bank OZK as "Bank A"), and turned back in its answers. Several names can share one alias; the first one added is the name answers come back with.</p>
+        <form
+          className="row gap-2 mb-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (newAliasName.trim() && newAlias.trim()) {
+              setAliasError(null)
+              addAliasMut.mutate({ name: newAliasName.trim(), alias: newAlias.trim() })
+            }
+          }}
+        >
+          <input
+            className="inp"
+            type="text"
+            autoComplete="off"
+            aria-label="Alias name"
+            placeholder="Name, e.g. Bank OZK"
+            value={newAliasName}
+            onChange={(e) => setNewAliasName(e.target.value)}
+          />
+          <input
+            className="inp"
+            type="text"
+            autoComplete="off"
+            aria-label="Alias"
+            placeholder="Alias, e.g. Bank A"
+            value={newAlias}
+            onChange={(e) => setNewAlias(e.target.value)}
+          />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={addAliasMut.isPending}>Add alias</button>
+        </form>
+        {aliasError && <p className="color-red">{aliasError}</p>}
+        {aliases.length > 0 && (
+          <div className="tbl-scroll">
+            <table className="tbl">
+              <tbody>
+                {aliases.map((t) => (
+                  <tr key={t.id}>
+                    <td>{t.display}</td>
+                    <td className="mono">{t.alias}</td>
+                    <td>{mainNames.has(t.id) && <span className="badge muted">Main name</span>}</td>
                     <td style={{ textAlign: 'right' }}>
                       <button
                         className="btn btn-ghost btn-sm"

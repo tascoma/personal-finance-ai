@@ -2,7 +2,7 @@
 and the documents uploaded for it.
 
 Read by the reconciliation agent's ledger tools (`app/tools/ledger.py`). Every description is
-scrubbed here, so any caller gets text that is safe to send to a model.
+scrubbed and masked here, so any caller gets text that is safe to send to a model.
 """
 
 import uuid
@@ -17,7 +17,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
 from app.models.raw_transaction import RawTransaction
-from app.services import scrub
+from app.services import mask, scrub
 from app.services import term as term_service
 from app.services.parse import MORTGAGE_LOAN_ACCOUNT
 
@@ -60,7 +60,11 @@ async def _scrub_for_account(
     account = await db.get(Account, account_code)
     keep = [account.account_name] if account else []
     redact = await term_service.load(db)
-    return [scrub.for_llm(t, "description", keep_terms=keep, redact_terms=redact)[0] for t in texts]
+    aliases = await term_service.load_aliases(db)
+    return [
+        mask.for_llm(scrub.for_llm(t, "description", keep_terms=keep, redact_terms=redact)[0], aliases)
+        for t in texts
+    ]
 
 
 async def account_ledger_lines(

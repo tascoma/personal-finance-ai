@@ -1,5 +1,6 @@
 """Tests for the private terms list: the /terms route and learning from documents."""
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
@@ -99,3 +100,46 @@ async def test_learned_terms_are_never_logged(session_factory, caplog):
         await term_service.learn(session, {PrivateTerm("JANE Q DOE", "name")}, keep_terms=[])
         await session.commit()
     assert "JANE" not in caplog.text
+
+
+# ── aliases ───────────────────────────────────────────────────────────────────
+
+
+async def test_add_an_alias_and_list_it(client: AsyncClient):
+    response = await client.post("/api/terms/aliases", json={"name": " Acme  Bank ", "alias": "Bank A"})
+    assert response.status_code == 201
+    body = response.json()
+    assert (body["kind"], body["display"], body["alias"]) == ("alias", "Acme Bank", "Bank A")
+    assert (await client.get("/api/terms")).json()[0]["alias"] == "Bank A"
+
+
+@pytest.mark.parametrize("alias", ["Employer", "bank a", "Bank AB", "B A", "Bank 1"])
+async def test_an_alias_must_be_a_word_and_a_capital_letter(client: AsyncClient, alias):
+    response = await client.post("/api/terms/aliases", json={"name": "Initech", "alias": alias})
+    assert response.status_code == 422
+    assert "capital letter" in response.json()["detail"]
+
+
+async def test_a_short_name_like_ej_is_allowed_but_not_a_number(client: AsyncClient):
+    ok = await client.post("/api/terms/aliases", json={"name": "GB", "alias": "Broker A"})
+    assert ok.status_code == 201
+    bad = await client.post("/api/terms/aliases", json={"name": "123456", "alias": "Broker A"})
+    assert bad.status_code == 422
+
+
+async def test_an_alias_name_already_on_the_list_is_refused(client: AsyncClient):
+    await client.post("/api/terms", json={"term": "Acme Bank"})
+    response = await client.post("/api/terms/aliases", json={"name": "ACME BANK", "alias": "Bank A"})
+    assert response.status_code == 409
+
+
+async def test_aliases_load_apart_from_private_terms_oldest_first(client: AsyncClient, session_factory):
+    await client.post("/api/terms", json={"term": "Jane Doe"})
+    await client.post("/api/terms/aliases", json={"name": "Globex Brokerage", "alias": "Broker A"})
+    await client.post("/api/terms/aliases", json={"name": "GB", "alias": "Broker A"})
+    async with session_factory() as session:
+        assert await term_service.load(session) == [PrivateTerm("Jane Doe", "name")]
+        assert await term_service.load_aliases(session) == (
+            ("Globex Brokerage", "Broker A"),
+            ("GB", "Broker A"),
+        )
