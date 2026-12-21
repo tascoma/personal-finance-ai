@@ -30,8 +30,12 @@ function applyEvent(log: LogEntry[], ev: OrchestrationEvent): LogEntry[] {
       return last({ status: 'error', detail: ev.error ? `failed: ${ev.error}` : 'failed' })
     case 'classifying':
       return [...log, { label: 'Classifying transactions…', status: 'running' }]
-    case 'complete':
-      return ev.classifier_ran ? last({ status: 'done', detail: `${plural(ev.classifier_updated, 'transaction')} classified` }) : log
+    case 'complete': {
+      const done = ev.classifier_ran ? last({ status: 'done', detail: `${plural(ev.classifier_updated, 'transaction')} classified` }) : log
+      return ev.transfers_matched
+        ? [...done, { label: `${plural(ev.transfers_matched, 'bank row')} matched to other documents`, detail: 'see Review → Matched', status: 'done' }]
+        : done
+    }
     case 'error':
       return [...last({ status: 'error' }), { label: ev.message ?? 'An error occurred', status: 'error' }]
     default:

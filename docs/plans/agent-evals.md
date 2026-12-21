@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 (model sweep) is built, the classifier moves to GPT-6.1 Terra; staging check left. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 (model sweep) is in `main` and checked on staging, the classifier runs on GPT-6.1 Terra; step 3 has its router eval, and the extractor evals and month replay are left. Steps 1–3 so far aren't on prod yet. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
@@ -142,6 +142,7 @@ Each step is one PR.
    - **`python -m evals.run router --originals <folder>`** (or `EVALS_ORIGINALS`): one case per closed month, its documents in one router call, each read from `<folder>/<MM>_<Month>/<file name>` and peeked, scrubbed and masked by the same functions production uses, now in `services/route.py`. A document is right when both its type and its source account match what was posted. 41 documents, January–November.
    - **The router's source-account rule was wrong for mortgages**: it said to match "the loan account", which would have booked principal against Mortgage Payable on both sides. The source account is the fixed side of every entry (the paying account for a mortgage); the prompt now says so, and `settle_mortgage_source` keeps a mortgage on an asset account.
    - **Sweep** (6 models × 11 months × 3, about $0.50): type right on every document for every model; all misses were blank accounts, never wrong ones. Gemini 3.5 Flash-Lite 100%, Gemini 3.1 Flash-Lite 97.6%, GPT-5.4 Mini 95.9%, GPT-6.1 Terra 92.7%, Haiku and GPT-6 Luna 89.4%. **The router stays on Haiku**: [source accounts and transfers](source-accounts-and-transfers.md) takes the account from the books first, which leaves the router only new kinds of document.
+   - **Paystubs, early (#89):** a one-off replay of the 11 posted paystubs, 3 times on Haiku, matches every posted row after a prompt fix. The extractor eval should start from it.
    - Left: the extractor evals and the month replay.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.

@@ -22,6 +22,7 @@ export interface OrchestrationEvent {
   needs_review?: number
   classifier_ran?: boolean
   classifier_updated?: number
+  transfers_matched?: number
   message?: string
   error?: string
 }
@@ -111,10 +112,16 @@ export interface RawTransaction {
   classifier_confidence: string | null
   is_flagged: boolean
   is_duplicate: boolean
+  matched_txn_id?: string | null
   dedup_hash: string | null
   status: string
   journal_entry_id: string | null
   created_at: string
+}
+
+/** A bank row matched to the row of another document that already books it. */
+export interface MatchedTransaction extends RawTransaction {
+  matched_with: string
 }
 
 export interface ReconciliationDetail {
@@ -374,6 +381,7 @@ export interface JournalPageResponse {
   accounts: Account[]
   staged: RawTransaction[]
   approved: RawTransaction[]
+  matched: MatchedTransaction[]
   entries: JournalEntryWithLines[]
   has_unclassified: boolean
   documents: Document[]

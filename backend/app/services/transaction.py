@@ -28,7 +28,7 @@ class TransactionCounts:
     approved: int = 0
     rejected: int = 0
     posted: int = 0
-    # Staged, not duplicates, and not yet given an account by the classifier.
+    # Staged and not yet given an account by the classifier.
     unclassified: int = 0
 
     @property
@@ -37,18 +37,18 @@ class TransactionCounts:
 
 
 async def count_by_status(db: AsyncSession, period_id: uuid.UUID) -> TransactionCounts:
-    """The period's transaction counts, in one query."""
+    """The period's transaction counts, in one query. Copies (`RawTransaction.is_copy`) are left
+    out: they're never reviewed or posted, so they mustn't hold up the review step."""
     unclassified = func.count().filter(
         and_(
             RawTransaction.status == "staged",
             RawTransaction.classifier_confidence == Decimal("0"),
-            RawTransaction.is_copy.is_(False),
         )
     )
     rows = (
         await db.execute(
             select(RawTransaction.status, func.count(), unclassified)
-            .where(RawTransaction.period_id == period_id)
+            .where(RawTransaction.period_id == period_id, RawTransaction.is_copy.is_(False))
             .group_by(RawTransaction.status)
         )
     ).all()
@@ -172,14 +172,16 @@ async def unapprove_all(db: AsyncSession, period_id: uuid.UUID) -> int:
     return updated
 
 
-async def _delete_by_status(db: AsyncSession, period_id: uuid.UUID, statuses: list[str]) -> int:
-    ids_result = await db.scalars(
-        select(RawTransaction.raw_txn_id).where(
-            RawTransaction.period_id == period_id,
-            RawTransaction.status.in_(statuses),
-        )
+async def _delete_by_status(
+    db: AsyncSession, period_id: uuid.UUID, statuses: list[str], *, keep_copies: bool = False
+) -> int:
+    query = select(RawTransaction.raw_txn_id).where(
+        RawTransaction.period_id == period_id,
+        RawTransaction.status.in_(statuses),
     )
-    ids = ids_result.all()
+    if keep_copies:
+        query = query.where(RawTransaction.is_copy.is_(False))
+    ids = (await db.scalars(query)).all()
     if ids:
         await db.execute(delete(RawTransaction).where(RawTransaction.raw_txn_id.in_(ids)))
         await db.flush()
@@ -187,7 +189,8 @@ async def _delete_by_status(db: AsyncSession, period_id: uuid.UUID, statuses: li
 
 
 async def reject_all_staged(db: AsyncSession, period_id: uuid.UUID) -> int:
-    deleted = await _delete_by_status(db, period_id, ["staged"])
+    """Delete the rows to review. Copies aren't among them, so they stay."""
+    deleted = await _delete_by_status(db, period_id, ["staged"], keep_copies=True)
     logger.info("Rejected all %d staged transactions for period %s", deleted, period_id)
     return deleted
 

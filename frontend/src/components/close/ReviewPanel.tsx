@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchJournalPage, classifyTransactions } from '../../api/journal'
-import { approveTransaction, unapproveTransaction, rejectTransaction, approveAllStaged, unapproveAll, rejectAllStaged, updateTransactionAccount } from '../../api/transactions'
+import { approveTransaction, unapproveTransaction, rejectTransaction, approveAllStaged, unapproveAll, rejectAllStaged, updateTransactionAccount, unmatchTransaction } from '../../api/transactions'
 import { setDocumentSourceAccount } from '../../api/documents'
 import { useRefreshPeriod } from '../../hooks/useRefreshPeriod'
 import { useConfirm } from '../../hooks/useConfirm'
@@ -20,7 +20,7 @@ export default function ReviewPanel({ periodId }: { periodId: string }) {
   const refresh = useRefreshPeriod(periodId)
   const { ask, confirmDialog } = useConfirm()
   const toast = useToast()
-  const [tab, setTab] = useState<'staged' | 'approved'>('staged')
+  const [tab, setTab] = useState<'staged' | 'approved' | 'matched'>('staged')
   const key = ['journal', periodId]
 
   const { data } = useQuery({ queryKey: key, queryFn: () => fetchJournalPage(periodId), staleTime: 30_000 })
@@ -64,6 +64,16 @@ export default function ReviewPanel({ periodId }: { periodId: string }) {
     ({ id, code }: { id: string; code: number }) => updateTransactionAccount(periodId, id, code),
     (p, { id, code }) => ({ ...p, staged: p.staged.map((t) => (t.raw_txn_id === id ? { ...t, suggested_account_code: code, classifier_confidence: '1.000' } : t)) }),
   ))
+  // Back among the rows to review (or approved, if it was): classified and posted like any other.
+  const unmatch = useMutation(edit((id: string) => unmatchTransaction(periodId, id), (p, id) => {
+    const row = p.matched.find((t) => t.raw_txn_id === id)
+    const matched = p.matched.filter((t) => t.raw_txn_id !== id)
+    if (!row) return { ...p, matched }
+    const freed: RawTransaction = { ...row, matched_txn_id: null }
+    return row.status === 'approved'
+      ? { ...p, matched, approved: [...p.approved, freed] }
+      : { ...p, matched, staged: [...p.staged, freed] }
+  }))
   const setDocSource = useMutation({
     mutationFn: ({ id, code }: { id: string; code: number }) => setDocumentSourceAccount(periodId, id, code),
     onSuccess: refresh,
@@ -72,7 +82,7 @@ export default function ReviewPanel({ periodId }: { periodId: string }) {
 
   if (!data) return <p className="muted">Loading transactions…</p>
 
-  const { period, accounts, staged, approved, has_unclassified, documents, docs_missing_source } = data
+  const { period, accounts, staged, approved, matched = [], has_unclassified, documents, docs_missing_source } = data
   const canEdit = period.status === 'open'
   const accountName = Object.fromEntries(accounts.map((a) => [a.account_code, a.account_name]))
   const docType = Object.fromEntries(documents.map((d) => [d.document_id, d.document_type.replace(/_/g, ' ')]))
@@ -106,6 +116,7 @@ export default function ReviewPanel({ periodId }: { periodId: string }) {
           tabs={[
             { key: 'staged', label: 'To review', count: staged.length },
             { key: 'approved', label: 'Approved', count: approved.length },
+            ...(matched.length > 0 || tab === 'matched' ? [{ key: 'matched', label: 'Matched', count: matched.length }] : []),
           ]}
         />
         {canEdit && (
@@ -131,7 +142,41 @@ export default function ReviewPanel({ periodId }: { periodId: string }) {
         )}
       </div>
 
-      {rows.length === 0 ? (
+      {tab === 'matched' ? (
+        matched.length === 0 ? (
+          <EmptyState icon="check" message="No bank rows matched to other documents." />
+        ) : (
+          <div className="stack gap-2">
+            <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+              These bank rows are the same money another document already books, so they aren't posted.
+              Unmatch one to review and post it like any other row.
+            </p>
+            <div className="tbl-scroll">
+              <table className="tbl">
+                <thead>
+                  <tr><th>Date</th><th>Description</th><th>Same as</th><th className="text-right">Amount</th><th /></tr>
+                </thead>
+                <tbody>
+                  {matched.map((t) => {
+                    const n = parseFloat(t.amount)
+                    return (
+                      <tr key={t.raw_txn_id}>
+                        <td className="mono muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{t.txn_date.slice(5)}</td>
+                        <td>{t.description}</td>
+                        <td className="muted">{t.matched_with}</td>
+                        <td className="mono text-right" style={{ color: n < 0 ? 'var(--red)' : 'var(--green)', whiteSpace: 'nowrap' }}>{fmtMoney(n)}</td>
+                        <td className="text-right">
+                          {canEdit && <button className="btn btn-ghost btn-sm" disabled={unmatch.isPending} onClick={() => unmatch.mutate(t.raw_txn_id)}>Unmatch</button>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      ) : rows.length === 0 ? (
         <EmptyState icon="check" message={tab === 'staged' ? 'Nothing to review.' : 'Nothing approved yet.'} />
       ) : (
         <div className="tbl-scroll">

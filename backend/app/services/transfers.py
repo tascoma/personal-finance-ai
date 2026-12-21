@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
+from app.schemas.raw_transaction import MatchedTransactionRead, RawTransactionRead
 
 logger = logging.getLogger(__name__)
 
@@ -134,3 +135,50 @@ async def match_period(db: AsyncSession, period_id: uuid.UUID) -> int:
         )
     await db.flush()
     return len(pairs)
+
+
+_KIND = {
+    "paystub": "paystub net pay",
+    "mortgage_statement": "mortgage statement total",
+    "credit_card": "card payment",
+}
+
+
+async def matched_rows(db: AsyncSession, period_id: uuid.UUID) -> list[MatchedTransactionRead]:
+    """The period's matched bank rows, each with what it matched, for review."""
+    rows = (
+        await db.scalars(
+            select(RawTransaction)
+            .where(RawTransaction.period_id == period_id, RawTransaction.matched_txn_id.is_not(None))
+            .order_by(RawTransaction.txn_date, RawTransaction.created_at)
+        )
+    ).all()
+    if not rows:
+        return []
+    found = await db.execute(
+        select(RawTransaction.raw_txn_id, RawTransaction.txn_date, Document.document_type)
+        .join(Document, Document.document_id == RawTransaction.document_id)
+        .where(RawTransaction.raw_txn_id.in_([r.matched_txn_id for r in rows]))
+    )
+    other = {txn_id: (txn_date, document_type) for txn_id, txn_date, document_type in found}
+    result = []
+    for r in rows:
+        txn_date, document_type = other[r.matched_txn_id]
+        kind = _KIND.get(document_type, document_type.replace("_", " "))
+        base = RawTransactionRead.model_validate(r).model_dump()
+        result.append(MatchedTransactionRead(**base, matched_with=f"{kind}, {txn_date:%b} {txn_date.day}"))
+    return result
+
+
+async def unmatch(db: AsyncSession, period_id: uuid.UUID, txn_id: uuid.UUID) -> RawTransaction | None:
+    """Take a bank row out of its match for good: it's then classified and posted like any
+    other row. None if it isn't a matched row in the period."""
+    row = await db.get(RawTransaction, txn_id)
+    if row is None or row.period_id != period_id or row.matched_txn_id is None:
+        return None
+    row.matched_txn_id = None
+    row.match_declined = True
+    await db.flush()
+    await db.refresh(row)
+    logger.info("Unmatched bank row %s in period %s", txn_id, period_id)
+    return row

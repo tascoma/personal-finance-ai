@@ -1,6 +1,6 @@
 # Source accounts and transfers
 
-**Status:** planned 2026-12-21, for review. Comes out of [agent evals](agent-evals.md) step 3 (the router eval).
+**Status:** in progress. Steps 1–3 are built and step 4 passed on local (2026-12-21); the staging check and the prod release are left. Comes out of [agent evals](agent-evals.md) step 3 (the router eval).
 
 ## Goal
 
@@ -76,10 +76,16 @@ Each step is one PR.
    **Done 2026-12-21** (`route.sources_from_books`, `route.settle_source`). Router eval, Haiku, 11 months × 3: type 100%, type and account 95.1% (was 89.4%), no wrong accounts. The 6 misses are the first document of a type, with nothing earlier to copy: January's bank export (the first month) and February's mortgage (the first one). Both are left blank for review, which is the rule working. Once you've picked the account, the books answer from then on.
 2. [x] **Transfer matching.** Migration for `matched_txn_id`; a `services/transfers.py` that pairs rows; called from `close.ingest` (and reparse) before classifying. Tests for each case, the 5-day window, one-to-one pairing and upload order.
    **Done 2026-12-21** (`services/transfers.py`, migration `d8e1f3a7b2c4`). Posting, classifying and counts skip a matched row through `RawTransaction.is_copy` (an exact repeat or a match), not `is_duplicate`. If the matched row is deleted (a reparse), the bank row is freed (`ON DELETE SET NULL`) and matched again. `match_declined` is added now for step 3's unmatch. A card payment row has no account until it's classified, so before that it can match any bank account. Dry run on December (local, rolled back): payroll ×2 and the card payment matched. The mortgage matched too once its source account was Checking: on local it was ingested before step 1 and is still on the loan (210102), so it needs a reparse.
-3. **Review.** The matched group and the unmatch action, on the web.
-4. **Check.** December on local: the four transfers matched, the other bank rows classified, the month balances. Then staging, with an unedited bank export.
+3. [x] **Review.** The matched group and the unmatch action, on the web.
+   **Done 2026-12-21.** Review has a Matched tab, shown when a row is matched: each bank row and what it's the same as ("paystub net pay, Nov 5"), and Unmatch (`POST /periods/{id}/transactions/{txn}/unmatch`), which puts the row back where it was (to review or approved) and sets `match_declined` so it's never matched again. The upload log says how many bank rows were matched.
+4. [ ] **Check.** December on local: the four transfers matched, the other bank rows classified, the month balances. Then staging, with an unedited bank export.
+   **Local done 2026-12-21**, with November's documents uploaded again into December: every type and source account right, the four transfers matched, and a trial posting (rolled back) balanced, with Checking moving by exactly the bank export's total. It turned up two bugs:
+   - **The paystub didn't balance (#89).** `CO STK CONT`, stock the employer pays for, is printed as an earning and as a deduction, and the extractor kept only the deduction. It now keeps both and checks that the lines add up to net pay: one retry, then the net pay row is flagged. `paystub_mapping` is matched by side: income accounts take earnings, every other account takes deductions and taxes. HSA contributions map to HSA – Investments. All 11 posted paystubs, replayed 3 times on Haiku, match what was posted.
+   - **Matched rows held up the review step.** They were counted as rows to review but aren't on that tab, so approving one by one never finished the step, and Reject all deleted them. Counts leave copies out now, and Reject all keeps them.
 
-These go to prod with the release that's waiting (masking, evals, Terra).
+   **Left:** the same check on staging, with the bank's export as it comes.
+
+These go to prod with the release that's waiting (masking, evals, Terra). With it, on staging and prod: move the `HSA CONTR *` mapping from HSA – Cash to HSA – Investments on the Accounts page (the seed leaves existing accounts alone).
 
 ## How we'll know it works
 

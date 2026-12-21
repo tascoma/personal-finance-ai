@@ -14,6 +14,7 @@ from app.schemas.api_responses import (
 )
 from app.schemas.raw_transaction import RawTransactionRead
 from app.services import transaction as transaction_service
+from app.services import transfers as transfers_service
 
 router = APIRouter(prefix="/periods/{period_id}/transactions", tags=["transactions"], dependencies=[Depends(get_current_user_id)])
 
@@ -70,6 +71,20 @@ async def unapprove_transaction(
     txn = await transaction_service.set_status(db, period_id, txn_id, "staged")
     await db.commit()
     return _found(txn)
+
+
+@router.post("/{txn_id}/unmatch", dependencies=[Depends(open_period)])
+async def unmatch_transaction(
+    db: DbSession,
+    period_id: uuid.UUID,
+    txn_id: uuid.UUID,
+) -> RawTransactionRead:
+    """Undo a transfer match: the bank row is then classified and posted like any other."""
+    txn = await transfers_service.unmatch(db, period_id, txn_id)
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Matched transaction not found")
+    await db.commit()
+    return RawTransactionRead.model_validate(txn)
 
 
 @router.delete("/{txn_id}", dependencies=[Depends(open_period)])
