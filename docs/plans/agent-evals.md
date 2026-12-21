@@ -125,7 +125,7 @@ Each step is one PR.
    - **Candidates: Anthropic, OpenAI and Google only** (the approved providers; `evals/models.py` refuses any other). The top tiers are left out on cost: Opus, Fable, Sonnet, GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Hydrogen, Neon, Argon, Carbon and Gemini 3.8 Flash. Prices come from the catalog, so a run's cost doesn't depend on the gateway's price data.
    - **`--screen`** runs the 2 latest months; **`--repeat n`** scores each pass apart, prints the spread (`± run`), and picks the cheapest model whose model-row accuracy is within the larger spread of the best's, with no failed batches.
    - **Per-agent model constants, as in webapp**: `CLASSIFIER_MODEL`, `ROUTER_MODEL`, `STATEMENT_MODEL`, `PAYSTUB_MODEL`, `MORTGAGE_MODEL`, `SCHEMA_MAPPER_MODEL`, `RECONCILIATION_MODEL` in `app/agents/models.py`. All but the classifier stay on Haiku until step 3 measures them.
-   - **A description history posted to several accounts is always flagged** (`History.is_split`), with the model's pick pre-filled. Walmart and Sam's Club rows, where one store sells fuel, groceries, games and household goods, were 60% of every model's misses: no model can tell them apart from the text. The eval counts them as never confident, as production does.
+   - **A description history posted to several accounts is always flagged** (`History.is_split`), with the model's pick pre-filled. "Several" means no one account holds 90% of its past postings (`SPLIT_SHARE`): the first staging run flagged every model row, because one stray posting (a single Chick-fil-A row on Groceries, against 39 on Dining Out) made a merchant count as split. Walmart and Sam's Club rows, where one store sells fuel, groceries, games and household goods, were 60% of every model's misses: no model can tell them apart from the text. The eval counts them as never confident, as production does.
    - **The Walmart HQ campus cafeteria is Dining Out** from now on. The 35 older rows posted to Groceries stay as they are (small amounts).
    - **Screen** (9 models, 2 months, about $2): GPT-6.1 Terra, GPT-6 Luna, Sonnet, Gemini 3.5 Flash-Lite, Gemini 3.8 Flash and Gemini 4 Hydrogen tied at 54.9% on model rows; Haiku and GPT-5.4 Mini 50.7%; Gemini 3.1 Flash-Lite 32.4% (no answer for 32 rows).
    - **Confirm**, 11 months × 3, with the flag rule:
@@ -156,7 +156,7 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
-- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: built, GPT-6.1 Terra picked; left: staging check after merge
+- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: merged 2026-12-21, GPT-6.1 Terra; staging card run classified with Terra, Walmart rows flagged; split threshold set to 90%. Left: prod release
 - [ ] 3. Router and extractor evals, month replay
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
