@@ -15,7 +15,8 @@ app, a native iOS app, and the FastAPI docs UI (non-prod only).
                      ▼
             ┌──────────────────┐
             │   FastAPI app     │   Render web service (native Python)
-            │  routes/services  │   stage: main, after CI passes
+            │ routes/workflows/ │   stage: main, after CI passes
+            │  services         │
             │  agents (Pydantic-│   prod: deployed by hand
             │  AI + Claude)     │
             └─────────┬─────────┘
@@ -34,11 +35,13 @@ origin; the iOS app calls the backend URL directly.
 
 ## Backend (`backend/`)
 
-Layering is strict and one-directional: **routes → services → models / agents**.
+Layering is strict and one-directional: **routes → workflows → services → models / agents**.
+The patterns behind it, written to be reused in other repos, are in
+[backend.md](backend.md) and [agents.md](agents.md).
 
-- `routes/` — one `APIRouter` per resource (`accounts`, `auth`, `dashboard`,
-  `close`, `documents`, `journal`, `ledger`, `periods`, `reconciliation`, `search`,
-  `statements`, `transactions`). Routes only translate HTTP ↔ Pydantic schemas
+- `routes/` — one `APIRouter` per resource (`accounts`, `close`, `dashboard`,
+  `device_tokens`, `documents`, `health`, `journal`, `ledger`, `periods`,
+  `reconciliation`, `search`, `statements`, `terms`, `transactions`). Routes only translate HTTP ↔ Pydantic schemas
   and map `AuthError`/`AgentError` to status codes — no business logic.
 - `services/` — the actual business logic (`journal.py`, `period.py`,
   `reconciliation.py`, `classify.py`, `parse.py`, `apns.py`,
@@ -46,19 +49,20 @@ Layering is strict and one-directional: **routes → services → models / agent
 - `workflows/` — one file per multi-step workflow. `close.py` takes a month
   from uploaded documents to closed: `get_state` works out the current step
   and what's blocking it from the data, and one function per step (ingest,
-  post, balances, reconcile, finish) owns its guards and commit. Routes in
-  `routes/close.py` under `/periods/{id}/close`.
+  post, balances, reconcile, market adjustments, finish) owns its guards and
+  commit. Routes in `routes/close.py` under `/periods/{id}/close`; each returns
+  the new `CloseState`.
 - `models/` — SQLAlchemy 2.0 ORM classes: `Account`, `Period`, `Document`,
   `RawTransaction`, `JournalEntry`/`JournalLine`, `StatedBalance`,
-  `Reconciliation`, `ReviewQueue`, `DeviceToken`.
+  `Reconciliation`, `Term`, `DeviceToken`.
 - `schemas/` — Pydantic v2 request/response models. Never merged with `models/`.
 - `dependencies/` — `Depends()` factories: `db.py` (`DbSession`), `auth.py`
-  (`CurrentUserId`), `period.py` (`ExistingPeriod`, a 404 for an unknown period).
+  (`CurrentUserId`), `period.py` (`ExistingPeriod`, a 404 for an unknown period;
+  `OpenPeriod`, a 400 for a closed one).
 - `core/` — laid out like `~/Projects/webapp`: `config.py` (env-driven
   `Settings`), `logging.py` (`setup_logging()`, called when `main.py` loads),
   `tracing.py` (Logfire), `client.py` (which app sent the request),
   `request_id.py`, `security.py` (response headers), plus `money.py`.
-- Conventions, with examples: `docs/backend.md` (and `docs/agents.md` for agents).
 - Routes are thin: one service call, service exceptions mapped to HTTP errors.
   Services return ORM rows or domain objects, and routes turn them into
   response schemas with `model_validate`; pages built from many queries are
@@ -142,7 +146,8 @@ instructions=...)` named `<name>_agent`, plus deps, toolsets and skills for
 the two agents that use them, classifier and reconciliation (conventions in
 `docs/agents.md`).
 Services build the prompt and call `agent.run(prompt,
-model=get_model(AGENT_MODEL))` themselves; routes only call services. Toolsets
+model=get_model(AGENT_MODEL))` themselves (the router, which only the close
+uses, runs from `workflows/close.py`); routes never run agents. Toolsets
 live in `app/tools/` and skills in `app/skills/`. Agents are built without a
 model, so every agent uses the same model (`gateway/anthropic:claude-haiku-5-5`)
 through Pydantic AI Gateway, and importing an agent never needs a key. The
@@ -164,7 +169,9 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    than guessing.
 2. **Type-specific extractors** — `statement.py` (bank/credit card/
    investment), `paystub.py`, `mortgage.py` — pull structured line items out
-   of the document content.
+   of the document content. CSV/XLSX exports are mapped in code by header
+   aliases; `schema_mapper` only names the columns when the headers aren't
+   recognised, and never reads amounts.
 3. **`classifier`** — assigns a suggested expense/income account + confidence
    to each extracted raw transaction. Before it runs, code matches history: a
    row whose description (whitespace and case ignored) was posted in other
@@ -185,12 +192,18 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    documents uploaded for it (scrubbed, read-only, scoped to the period by
    deps), and the `reconcile-gap` skill in `app/skills/` lists the causes to
    check, a missing or unparsed statement first. `close.reconcile` runs it
-   whenever gaps remain and returns the analysis with the new state.
+   when a non-investment account has a gap and returns the analysis with
+   the new state. A gap on an investment account is not analysed or posted:
+   it's proposed as a market adjustment in `CloseState.market_review`, and
+   `POST /close/market-adjustments` posts only the accounts the user approves.
+   Nothing an agent produces is posted without the user's approval.
 
 Statements also fill in balances: a bank export's running balance on its last
 row in the period, and a mortgage statement's outstanding principal, are saved
 as `documents.statement_balance`, and the Balances step suggests them (ahead
-of last month's balance carried forward).
+of last month's balance carried forward). The bank's exports leave their
+`Balance` column empty, so in practice the mortgage is the only statement that
+supplies one.
 
 Untrusted text (statement/paystub content, transaction descriptions) flows
 into these prompts, but outputs stay structured Pydantic, and any value that
@@ -224,37 +237,40 @@ keeps the original text; only the prompt is scrubbed.
 React 18 + TypeScript + Vite. `src/api/` holds one typed client module per
 resource (mirroring the backend routers), `src/pages/` holds page-level
 components (`DashboardPage`, `PeriodsListPage`/`PeriodDetailPage`,
-`CloseWizardPage`, `LedgerPage`, `StatementsPage`, `AccountsPage`). The close
-wizard's step panels live in `components/close/`. `components/`,
-`contexts/`, `hooks/`, and `utils/` shared across pages. Built output
-(`frontend/dist`) is served directly by FastAPI in production — there is no
-separate frontend host.
+`CloseWizardPage`, `LedgerPage`, `StatementsPage`, `AccountsPage`,
+`LoginPage`). The close wizard's step panels live in `components/close/`; the
+wizard renders whatever `CloseState` the backend returns. `components/`,
+`contexts/` (auth, toasts), `hooks/` and `utils/` are shared across pages. The
+built app (`frontend/dist`) is a Render static site per environment that
+rewrites `/api/*` to its backend.
 
 ## iOS (`ios/`)
 
 SwiftUI + WidgetKit native client, Swift Charts for visualizations (no
-third-party chart libs), URLSession networking with no SPM runtime
-dependencies. `Core/Networking` holds the API client and a `TokenRefresher`
-actor; `Core/Auth` handles biometric app-lock and push registration.
+third-party chart libs), URLSession networking. Its one package is
+`supabase-swift`, for sign-in: `Core/Auth/AuthModel` follows the SDK's auth
+events (the SDK keeps the session in the Keychain and refreshes it), and
+`Core/Auth` also holds the biometric app lock and push registration.
 `@DecimalString`/`@OptionalDecimalString` property wrappers
 (`Core/Networking/JSONCoding.swift`) round-trip the backend's string-encoded
 `Decimal` values — conversion to `Double` happens only at the chart boundary,
-never in the models. Schemes select the backend per build (Debug → local,
-Staging → Render staging, Release → Render prod). `project.yml` is the
-XcodeGen source of truth; the `.xcodeproj` is generated and gitignored.
+never in the models. Schemes select the backend and Supabase project per build
+(Debug → local backend + staging Supabase, Staging → Render staging, Release →
+Render prod). `project.yml` is the XcodeGen source of truth; the `.xcodeproj`
+is generated and gitignored.
 
 ## Deployment topology
 
 - **GitHub** (`tascoma/personal-finance-ai`) is the source of truth. CI
   (`.github/workflows/ci.yml`) runs on every pull request and push to `main`.
-- **Render** runs four services in `oregon`, described in `render.yaml` (the
-  services were created by hand, so the Blueprint isn't applied; keep the
-  dashboard in step with it). No Docker:
+- **Render** runs four services in `oregon`, managed by the Blueprint in
+  `render.yaml` (auto-sync off: approve each sync in Render; change settings in
+  the file, not the dashboard). No Docker:
   - Backends use the native Python runtime with `rootDir: backend/`, built with
     `uv sync` and started with a single uvicorn worker. `personal-finance-ai-backend-stage`
     (free) deploys from `main` once CI passes and runs migrations in its build
     command; `personal-finance-ai-backend-prod` (starter) is deployed by hand and
-    runs migrations in its `preDeployCommand`.
+    runs migrations in its `preDeployCommand`. Both health-check `/api/health`.
   - Frontends are static sites with `rootDir: frontend/` that rewrite `/api/*`
     to their backend. Staging deploys after CI; production by hand.
 - **Postgres**, accessed via `asyncpg`. Schema is owned entirely by Alembic —
