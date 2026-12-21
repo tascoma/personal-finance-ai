@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.classifier import TxnInput, classifier_agent
 from app.agents.deps import ClassifierDeps
-from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
+from app.agents.models import CLASSIFIER_MODEL, MODEL_CONCURRENCY, AgentError, get_model
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
@@ -128,7 +128,7 @@ async def classify_period(
             )
             try:
                 result = await classifier_agent.run(
-                    user_prompt, model=get_model(AGENT_MODEL), deps=deps
+                    user_prompt, model=get_model(CLASSIFIER_MODEL), deps=deps
                 )
             except Exception as exc:
                 logger.exception(
@@ -160,7 +160,13 @@ async def classify_period(
             )
             txn.is_flagged = True
             continue
-        _suggest(txn, suggestion.account_code, Decimal(str(suggestion.confidence)), AGENT_MODEL)
+        _suggest(
+            txn,
+            suggestion.account_code,
+            Decimal(str(suggestion.confidence)),
+            CLASSIFIER_MODEL,
+            always_flag=history.is_split(txn.description),
+        )
         updated += 1
 
     await db.flush()
@@ -168,11 +174,17 @@ async def classify_period(
     return updated
 
 
-def _suggest(txn: RawTransaction, code: int, confidence: Decimal, model: str) -> None:
-    """Set the row's suggestion, and record it as the AI's the first time only."""
+def _suggest(
+    txn: RawTransaction, code: int, confidence: Decimal, model: str, always_flag: bool = False
+) -> None:
+    """Set the row's suggestion, and record it as the AI's the first time only.
+
+    `always_flag` sends it to review whatever the confidence: the description was posted to
+    several accounts before, so the text alone can't say which this one is.
+    """
     txn.suggested_account_code = code
     txn.classifier_confidence = confidence
-    txn.is_flagged = confidence < CONFIDENCE_FLAG_THRESHOLD
+    txn.is_flagged = always_flag or confidence < CONFIDENCE_FLAG_THRESHOLD
     if txn.ai_account_code is None:
         txn.ai_account_code = code
         txn.ai_confidence = confidence

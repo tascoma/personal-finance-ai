@@ -18,8 +18,29 @@ logger = logging.getLogger(__name__)
 
 GATEWAY_PREFIX = "gateway/"
 
-# Every agent uses this model. Change it here to switch; documents record it as `llm_model`.
-AGENT_MODEL = "gateway/anthropic:claude-haiku-5-5"
+# The model each agent runs on. Change one here to switch it; documents record an extractor's
+# as `llm_model`, and classified rows the classifier's as `ai_model`. A model picked by an eval
+# (`python -m evals.run`) says which run, so a change can be checked against it.
+CLAUDE_HAIKU = "gateway/anthropic:claude-haiku-5-5"
+GPT_TERRA = "gateway/openai:gpt-6.1-terra"
+
+CLASSIFIER_MODEL = GPT_TERRA  # sweep 2026-12-21 (agent evals step 2): 66.4% vs Haiku 62.2%
+ROUTER_MODEL = CLAUDE_HAIKU
+STATEMENT_MODEL = CLAUDE_HAIKU
+PAYSTUB_MODEL = CLAUDE_HAIKU
+MORTGAGE_MODEL = CLAUDE_HAIKU
+SCHEMA_MAPPER_MODEL = CLAUDE_HAIKU
+RECONCILIATION_MODEL = CLAUDE_HAIKU
+
+AGENT_MODELS = (
+    CLASSIFIER_MODEL,
+    ROUTER_MODEL,
+    STATEMENT_MODEL,
+    PAYSTUB_MODEL,
+    MORTGAGE_MODEL,
+    SCHEMA_MAPPER_MODEL,
+    RECONCILIATION_MODEL,
+)
 
 # How many model calls one ingest or classify run has in flight at once, so a month of
 # documents doesn't flood the gateway.
@@ -56,10 +77,11 @@ def get_model(name: str) -> Model:
 
 
 def load_default_models() -> None:
-    """Build the agents' model at startup. The first use imports the provider's library, which
+    """Build the agents' models at startup. The first use imports the provider's library, which
     takes many seconds on a small server and would hold up the first upload."""
     try:
-        get_model(AGENT_MODEL)
+        for name in sorted(set(AGENT_MODELS)):
+            get_model(name)
     except ModelConfigError as exc:
         logger.warning("models not loaded: %s", exc)
     except Exception:

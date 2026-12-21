@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 is next. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 (model sweep) is built, the classifier moves to GPT-6.1 Terra; staging check left. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
@@ -121,6 +121,22 @@ Each step is one PR.
 
      Most model misses are between the spending accounts: Fuel posted as Groceries (28), Dining Out as Groceries (16), Household Supplies as Groceries (13), Groceries as Dining Out (10), Personal Care as Groceries (8). That's the Walmart and Sam's Club pattern, and a target for step 4.
 2. **Model sweep for the classifier.** `evals/models.py` with the approved providers' catalog and prices. Screen, then confirm, then pick the cheapest model that meets the best score. Add the per-agent model map. Check that staging's classify results match the eval.
+   Built 2026-12-21 on branch `feat/evals-sweep`, with these choices:
+   - **Candidates: Anthropic, OpenAI and Google only** (the approved providers; `evals/models.py` refuses any other). The top tiers are left out on cost: Opus, Fable, Sonnet, GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Hydrogen, Neon, Argon, Carbon and Gemini 3.8 Flash. Prices come from the catalog, so a run's cost doesn't depend on the gateway's price data.
+   - **`--screen`** runs the 2 latest months; **`--repeat n`** scores each pass apart, prints the spread (`± run`), and picks the cheapest model whose model-row accuracy is within the larger spread of the best's, with no failed batches.
+   - **Per-agent model constants, as in webapp**: `CLASSIFIER_MODEL`, `ROUTER_MODEL`, `STATEMENT_MODEL`, `PAYSTUB_MODEL`, `MORTGAGE_MODEL`, `SCHEMA_MAPPER_MODEL`, `RECONCILIATION_MODEL` in `app/agents/models.py`. All but the classifier stay on Haiku until step 3 measures them.
+   - **A description history posted to several accounts is always flagged** (`History.is_split`), with the model's pick pre-filled. Walmart and Sam's Club rows, where one store sells fuel, groceries, games and household goods, were 60% of every model's misses: no model can tell them apart from the text. The eval counts them as never confident, as production does.
+   - **The Walmart HQ campus cafeteria is Dining Out** from now on. The 35 older rows posted to Groceries stay as they are (small amounts).
+   - **Screen** (9 models, 2 months, about $2): GPT-6.1 Terra, GPT-6 Luna, Sonnet, Gemini 3.5 Flash-Lite, Gemini 3.8 Flash and Gemini 4 Hydrogen tied at 54.9% on model rows; Haiku and GPT-5.4 Mini 50.7%; Gemini 3.1 Flash-Lite 32.4% (no answer for 32 rows).
+   - **Confirm**, 11 months × 3, with the flag rule:
+
+     | Model | All | Model rows | ± run | Right when confident | Flagged | $/month |
+     |---|---|---|---|---|---|---|
+     | **GPT-6.1 Terra** | 79.1% | 66.4% | 0.1% | 89.8% | 56.9% | $0.047 |
+     | GPT-6 Luna | 78.1% | 64.6% | 0.7% | 81.7% | 52.1% | $0.005 |
+     | Claude Haiku 5.5 | 76.8% | 62.2% | 1.4% | 83.5% | 61.1% | $0.007 |
+
+     Without the rule, GPT-5.4 Mini scored 56.5% and Gemini 3.5 Flash-Lite broke (43 failed batches). **The classifier moves to GPT-6.1 Terra**: the only model that meets the bar, and about half as many wrong rows that skip review as Haiku (≈ 1.7 a month vs 2.4). It costs about 4 cents a month more than Luna.
 3. **Router and extractor evals, and the month replay.** Cases from the originals folder (the same one the scrub coverage check uses). Sweep models for each. Add the end-to-end month replay that structural changes are judged by.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
@@ -140,7 +156,7 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
-- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
+- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: built, GPT-6.1 Terra picked; left: staging check after merge
 - [ ] 3. Router and extractor evals, month replay
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)

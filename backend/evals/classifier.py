@@ -95,7 +95,7 @@ class Counts:
     model_correct: int = 0
     history_rows: int = 0
     history_correct: int = 0
-    confident: int = 0  # model rows at or above the flag threshold
+    confident: int = 0  # model rows at or above the flag threshold, and not split in history
     confident_correct: int = 0
     missing: int = 0  # model rows with no suggestion, or an account not in the chart
 
@@ -134,7 +134,8 @@ def score(inputs: ClassifierInputs, run: ClassifierRun, key: AnswerKey) -> Count
         right = s.account_code == key.expected[row.id]
         c.correct += right
         c.model_correct += right
-        if Decimal(str(s.confidence)) >= CONFIDENCE_FLAG_THRESHOLD:
+        split = inputs.history.is_split(row.description)  # always flagged in production
+        if not split and Decimal(str(s.confidence)) >= CONFIDENCE_FLAG_THRESHOLD:
             c.confident += 1
             c.confident_correct += right
     return c

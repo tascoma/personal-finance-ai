@@ -25,7 +25,13 @@ from pathlib import Path
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.models import AGENT_MODEL, get_model
+from app.agents.models import (
+    MORTGAGE_MODEL,
+    PAYSTUB_MODEL,
+    SCHEMA_MAPPER_MODEL,
+    STATEMENT_MODEL,
+    get_model,
+)
 from app.agents.mortgage import ExtractedMortgage, mortgage_agent
 from app.agents.paystub import ExtractedPaystubs, PaystubLine, paystub_agent
 from app.agents.statement import ExtractedStatement, ExtractedTxn, statement_agent
@@ -210,22 +216,22 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
     if doc_type == "paystub":
         logger.debug("Extracting paystub via LLM: %s", job.file_name)
         extracted: ExtractedPaystubs = mask.restore(
-            (await paystub_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+            (await paystub_agent.run(job.llm_text, model=get_model(PAYSTUB_MODEL))).output, ctx.aliases
         )
         for paystub in extracted.paystubs:
             paystub.lines = [line for line in paystub.lines if line.amount != 0]
         return Extraction(
             _prepare_paystub_lines(extracted, job.source_account_code, ctx.paystub_rules),
-            AGENT_MODEL,
+            PAYSTUB_MODEL,
         )
 
     if doc_type == "mortgage_statement":
         logger.debug("Extracting mortgage statement via LLM: %s", job.file_name)
         extracted_mortgage: ExtractedMortgage = mask.restore(
-            (await mortgage_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+            (await mortgage_agent.run(job.llm_text, model=get_model(MORTGAGE_MODEL))).output, ctx.aliases
         )
         return Extraction(
-            _prepare_mortgage_lines(extracted_mortgage), AGENT_MODEL, extracted_mortgage.principal_balance
+            _prepare_mortgage_lines(extracted_mortgage), MORTGAGE_MODEL, extracted_mortgage.principal_balance
         )
 
     # All other types follow the statement shape regardless of upstream tag.
@@ -237,7 +243,7 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
             decoded.csv_rows, ctx.redact_terms, ctx.aliases
         )
         return Extraction(
-            _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
+            _prepare_statement_txns(txns), SCHEMA_MAPPER_MODEL if used_llm else None, _bank_balance(job, txns)
         )
 
     if decoded.xlsx_rows is not None:
@@ -246,14 +252,14 @@ async def extract(job: Job, ctx: ParseContext) -> Extraction:
             decoded.xlsx_rows, ctx.redact_terms, ctx.aliases
         )
         return Extraction(
-            _prepare_statement_txns(txns), AGENT_MODEL if used_llm else None, _bank_balance(job, txns)
+            _prepare_statement_txns(txns), SCHEMA_MAPPER_MODEL if used_llm else None, _bank_balance(job, txns)
         )
 
     logger.debug("Extracting PDF statement via LLM: %s", job.file_name)
     extracted_stmt: ExtractedStatement = mask.restore(
-        (await statement_agent.run(job.llm_text, model=get_model(AGENT_MODEL))).output, ctx.aliases
+        (await statement_agent.run(job.llm_text, model=get_model(STATEMENT_MODEL))).output, ctx.aliases
     )
-    return Extraction(_prepare_statement_txns(extracted_stmt.transactions), AGENT_MODEL)
+    return Extraction(_prepare_statement_txns(extracted_stmt.transactions), STATEMENT_MODEL)
 
 
 def _bank_balance(job: Job, txns: list[ExtractedTxn]) -> Decimal | None:
