@@ -98,7 +98,7 @@ async def classify_period(
         await db.flush()
         return matched
 
-    coa_table = _build_coa_table(all_accounts)
+    coa_table = build_coa_table(all_accounts)
     deps = ClassifierDeps(history=history)
     eligible_by_short_id: dict[str, RawTransaction] = {
         t.raw_txn_id.hex[:8]: t for t in eligible
@@ -116,10 +116,7 @@ async def classify_period(
         # validated against valid_codes below — an out-of-range code is flagged, not posted.
         # `_format_txn_inputs` also redacts identifiers out of each description; the
         # round trip is keyed on `id`, never on the description text.
-        user_prompt = (
-            f"Chart of accounts:\n{coa_table}\n\n"
-            f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms, redact_terms)}"
-        )
+        user_prompt = classifier_prompt(coa_table, batch, keep_terms, redact_terms)
         async with limit:
             logger.info(
                 "Classifying batch %d/%d (%d txns) for period %s",
@@ -181,7 +178,20 @@ def _suggest(txn: RawTransaction, code: int, confidence: Decimal, model: str) ->
         txn.ai_model = model
 
 
-def _build_coa_table(accounts: Sequence[Account]) -> str:
+def classifier_prompt(
+    coa_table: str,
+    batch: list[TxnInput],
+    keep_terms: Sequence[str] = (),
+    redact_terms: Sequence[PrivateTerm] = (),
+) -> str:
+    """The classifier's prompt for one batch. The evals send this too, so they measure what ships."""
+    return (
+        f"Chart of accounts:\n{coa_table}\n\n"
+        f"Transactions to classify:\n{_format_txn_inputs(batch, keep_terms, redact_terms)}"
+    )
+
+
+def build_coa_table(accounts: Sequence[Account]) -> str:
     lines = ["code | name | type | sub_category"]
     for a in accounts:
         if not a.is_memo and a.is_active:

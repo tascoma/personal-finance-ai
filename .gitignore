@@ -35,3 +35,6 @@ dist/
 
 # Editor
 .vscode/
+
+# Eval output (holds scrubbed statement text)
+backend/evals/out/
