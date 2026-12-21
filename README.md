@@ -6,7 +6,7 @@ A personal double-entry accounting system with an AI-powered document and transa
 
 ### Backend
 - **FastAPI** — async web framework with dependency injection
-- **Pydantic AI** — structured LLM agent framework (Claude Sonnet 4.6)
+- **Pydantic AI** — structured LLM agent framework (Claude Haiku 5.5 through Pydantic AI Gateway)
 - **Pydantic v2** — request/response schemas and settings via `BaseSettings`
 - **SQLAlchemy 2.0** — async ORM with asyncpg driver (PostgreSQL / Supabase)
 - **Alembic** — database schema migration management
@@ -21,7 +21,8 @@ A personal double-entry accounting system with an AI-powered document and transa
 - **SwiftUI** + **Swift Charts** — UI and dashboard visualisations
 - **WidgetKit** — Home Screen widget (net worth + monthly cash flow)
 - **LocalAuthentication** — Face ID / Touch ID app lock
-- **APNs** — push notifications for period status changes
+- **APNs** — push notification when a month is ready to close
+- **supabase-swift** — sign-in (Supabase Auth)
 - **XcodeGen** — `ios/project.yml` is the source of truth; the `.xcodeproj` is generated. Min target iOS 17
 
 ## Platforms
@@ -42,17 +43,17 @@ External services this app depends on:
 
 ## Features
 
-- **Authentication** — JWT-based user registration, login, token refresh, and logout; access tokens via Bearer header, refresh tokens via HttpOnly cookie
+- **Authentication** — Supabase Auth, single user; the backend verifies the access token on every route but `/api/health`
 - Upload and AI-parse bank/credit card statements, paystubs, and mortgage statements (PDF, CSV, XLSX)
-- AI transaction classifier assigns account codes with confidence scores
+- AI transaction classifier assigns account codes with confidence scores, after matching what history can settle in code; the AI's first suggestion is kept beside your final choice
 - Double-entry journal with debit/credit constraints enforced at the DB level
-- Period-based monthly close workflow: a month is `open` until you close it; a closed month can't be changed until it's reopened
-- Reconciliation engine comparing computed book balances to stated bank balances
+- Six-step monthly close wizard: a month is `open` until you close it; a closed month can't be changed until it's reopened
+- Reconciliation engine comparing computed book balances to stated bank balances; investment gaps are proposed as market adjustments for you to approve
 - AI reconciliation analyzer surfaces likely gap causes and remediation steps
 - Automatic closing entries to zero income/expense accounts and roll equity
 - Financial statements: Balance Sheet, Income Statement, Cash Flow Statement
 - Dashboard with net worth trends, top expense categories, and a retirement savings rate KPI (retirement contributions ÷ salary + bonus)
-- Native iOS app: read-only Dashboard + Statements, Home Screen widget, Face ID lock, push notifications on period status changes
+- Native iOS app: read-only Dashboard + Statements, Home Screen widget, Face ID lock, a push notification when a month is ready to close
 - Per-request `x-request-id` correlation between client and server logs
 
 ## Getting started
@@ -80,7 +81,7 @@ DATABASE_URL=postgresql://localhost:5432/finance
 PYDANTIC_AI_GATEWAY_API_KEY=your-gateway-key
 LOGFIRE_TOKEN=                       # optional; blank turns tracing off
 SUPABASE_URL=https://<staging-ref>.supabase.co   # uploads go to the staging bucket
-STORAGE_BUCKET=documents
+STORAGE_BUCKET=workflow-files       # the bucket's name in both Supabase projects
 STORAGE_REGION=us-west-2
 STORAGE_ACCESS_KEY_ID=               # Supabase → Storage → S3 Connection
 STORAGE_SECRET_ACCESS_KEY=
@@ -145,7 +146,7 @@ Pick a scheme in Xcode to choose which backend to talk to:
 | Staging | https://personal-finance-ai-backend-stage.onrender.com |
 | Release | https://personal-finance-ai-backend-prod.onrender.com |
 
-See [`ios/README.md`](ios/README.md) for the auth/cookie flow, the `@DecimalString` property wrappers used to round-trip backend money, widget setup, and push notification configuration.
+See [`ios/README.md`](ios/README.md) for sign-in with Supabase, the `@DecimalString` property wrappers used to round-trip backend money, widget setup, and push notification configuration.
 
 ### 7. Run tests
 
@@ -154,7 +155,8 @@ Tests run on the local `finance_test` Postgres database (or `TEST_DATABASE_URL`)
 ```bash
 cd backend
 uv run ruff check .
-uv run pytest
+uv run alembic check   # models and migrations match
+uv run pytest -rs
 
 cd ../frontend
 npm run lint
@@ -234,8 +236,9 @@ The app uses a small set of focused Pydantic-AI agents (each = instructions + on
 | **Statement Extractor** | Extracts date, description, and signed amount per transaction from bank / credit-card / investment statement PDFs | Per document, when the router routes there |
 | **Paystub Extractor** | Extracts payroll line items (earnings, deductions, taxes, net pay) from paystub PDFs | Per document, when the router routes there |
 | **Mortgage Extractor** | Extracts principal, interest, escrow, property tax, and insurance amounts from mortgage statement PDFs | Per document, when the router routes there |
+| **Schema Mapper** | Names the columns of a CSV/XLSX export whose headers the alias lists don't recognise. Amounts and dates are still read in code | Only for unrecognised headers |
 | **Transaction Classifier** | Assigns chart-of-accounts codes with confidence scores for rows history didn't match in code. Looks up how similar merchants were posted before with its `past_classifications` tool and follows the `classify-transaction` skill (history, transfers, refunds, categories) | Once per period after extraction, only if any document required classification |
-| **Reconciliation Analyzer** | Reads each gap account's ledger, unposted statement rows and uploaded documents through its tools, follows the `reconcile-gap` skill, and suggests remediation steps | After reconcile, when gaps remain (and on demand) |
+| **Reconciliation Analyzer** | Reads each gap account's ledger, unposted statement rows and uploaded documents through its tools, follows the `reconcile-gap` skill, and suggests remediation steps. It only advises: nothing it says is posted | After reconcile, when a non-investment account has a gap (and on demand) |
 
 ### How they work together
 
@@ -284,12 +287,18 @@ flowchart TD
 
 Walk-through of one "Parse" click:
 
-1. **Digest build** — ingest reads each pending document and extracts a small peek: ~800 characters for PDFs, ~10 rows for CSV/XLSX. The full file is never sent to the router.
+1. **Digest build** — ingest reads each pending document and extracts a small, scrubbed peek: the first 2,500 characters of a PDF, or the first 15 rows of a CSV/XLSX with identifier columns masked. The full file is never sent to the router.
 2. **Single router call** — one LLM call with the batch of digests returns a `RoutingPlan` covering every document. The router is free to *override* the user's declared `document_type` when the content disagrees (e.g. a paystub mistakenly uploaded as a bank statement).
 3. **Type correction is persisted** — if the router's `resolved_type` differs from the declared one, the `Document.document_type` column is updated before extraction runs.
 4. **Per-document extraction** — each file is downloaded and decoded once. Ingest prepares every document in order (redaction, learning private terms), runs the extractor agents (or the deterministic CSV/XLSX mapper) for all of them concurrently, at most four model calls at a time, then saves their rows in order. A failure on one document does not abort the others.
 5. **Optional classification** — decided in code, not by the model: if any bank or credit-card statement parsed successfully, the Transaction Classifier runs once for the period to assign suggested account codes and confidence scores. Rows whose description was always posted to one account in earlier months are matched from history first and skip the model.
 6. **Progress** — the endpoint streams server-sent events (`planning`, `planned`, `parsing` and `parsed` per document, `classifying`, `complete` with the counts), and the Documents step shows them as they arrive.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — how this app is put together
+- [docs/backend.md](docs/backend.md) and [docs/agents.md](docs/agents.md) — the backend and agent code patterns, written so another repo can start from them or be brought into line with them
+- [docs/plans/](docs/plans/) — one plan per feature; finished ones are in [docs/plans/completed/](docs/plans/completed/)
 
 ## Project structure
 
@@ -304,13 +313,14 @@ personal-finance-ai/
 │   │   ├── core/                # config, logging, tracing, client + request-id + security-header middleware, money
 │   │   ├── databases/           # SQLAlchemy engine and session factory
 │   │   ├── dependencies/        # Depends() factories: DbSession, CurrentUserId, ExistingPeriod
-│   │   ├── routes/              # APIRouter modules (auth, dashboard, accounts, ledger, periods…)
-│   │   ├── models/              # SQLAlchemy ORM models (User, …)
-│   │   ├── schemas/             # Pydantic request/response schemas (auth, …)
-│   │   ├── agents/              # Pydantic AI agents (classifier, statement, paystub, mortgage, reconciliation), models.py, deps.py
+│   │   ├── routes/              # APIRouter modules (accounts, close, documents, periods, …)
+│   │   ├── workflows/           # Multi-step processes: close.py (the month-end close)
+│   │   ├── models/              # SQLAlchemy ORM models (Account, Period, Document, …)
+│   │   ├── schemas/             # Pydantic request/response schemas
+│   │   ├── agents/              # Pydantic AI agents (router, extractors, schema_mapper, classifier, reconciliation), models.py, deps.py
 │   │   ├── tools/               # Toolsets agents call (ledger lookups, posting history)
 │   │   ├── skills/              # SKILL.md instructions agents load on demand
-│   │   └── services/            # Business logic layer (auth, …)
+│   │   └── services/            # Business logic shared by routes and workflows
 │   ├── scripts/                 # seed_accounts, check_storage and other one-offs
 │   ├── tests/                   # pytest suite (Postgres finance_test)
 │   ├── logs/                    # Runtime logs (gitignored)
@@ -322,7 +332,7 @@ personal-finance-ai/
 │   ├── src/
 │   │   ├── api/                 # Typed API client
 │   │   ├── components/          # Shared React components (incl. ErrorBoundary)
-│   │   ├── contexts/            # React contexts (AuthContext)
+│   │   ├── contexts/            # React contexts (auth, toasts)
 │   │   ├── pages/               # Page-level components
 │   │   ├── types/               # TypeScript types
 │   │   └── utils/
@@ -337,19 +347,20 @@ personal-finance-ai/
 │   ├── Widget/                  # WidgetKit Home Screen widget
 │   ├── Shared/                  # Code shared between app + widget
 │   └── README.md                # iOS-specific setup, auth model, conventions
-├── .github/workflows/ci.yml     # CI: backend lint + tests, frontend lint + tests + build
+├── docs/                        # architecture.md, backend.md, agents.md, plans/ (completed/ for done plans)
+├── .github/workflows/ci.yml     # CI: backend lint, alembic check, tests; frontend lint, tests, build
 └── render.yaml                  # Render Blueprint: staging + production
 ```
 
 ## Domain concepts
 
-**Account** — A chart-of-accounts entry with a numeric code, type (Asset / Liability / Equity / Income / Expense), normal balance (debit or credit), and optional paystub label mapping.
+**Account** — A chart-of-accounts entry with a numeric code, type (Asset / Liability / Equity / Income / Expense / `Memo Asset*`), normal balance (debit or credit), and optional paystub label mapping.
 
-**Period** — A calendar month with a linear status lifecycle. Only one period per month is allowed.
+**Period** — A calendar month, `open` or `closed`. Only one period per month is allowed. Which close step it's on is worked out from its data, not stored.
 
 **Document** — An uploaded file linked to a period with a type (statement, paystub, mortgage, manual) and a source account representing where the money flows from.
 
-**Raw Transaction** — An extracted transaction staged for review. Carries a suggested account code, classifier confidence score, and a dedup hash for duplicate detection. Status flows: `staged → approved → posted` (or `rejected`).
+**Raw Transaction** — An extracted transaction staged for review. Carries a suggested account code, classifier confidence score, the AI's first suggestion (`ai_account_code`, `ai_confidence`, `ai_model`), and a dedup hash for duplicate detection. Status flows: `staged → approved → posted` (or `rejected`).
 
 **Journal Entry / Journal Line** — A double-entry journal entry header with one or more debit/credit lines. The DB enforces that exactly one of `debit_amount` or `credit_amount` is non-zero per line.
 

@@ -4,26 +4,26 @@ One file per feature, written before the work starts. Each plan covers the goal,
 
 | Plan | Status |
 |---|---|
-| [Model gateway](model-gateway.md) | Done (staging parse traced in Logfire, 2026-12-19) |
-| [Render services](render-services.md) | Done (prod switched at the auth release, 2026-12-19) |
-| [Environments](environments.md) | Done (`stage` branch deleted 2026-12-19) |
-| [Document storage](document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
-| [Supabase Auth](supabase-auth.md) | Done (released to prod 2026-12-19) |
-| [Close workflow](close-workflow.md) | Done (on prod 2026-12-20) |
+| [Model gateway](completed/model-gateway.md) | Done (staging parse traced in Logfire, 2026-12-19) |
+| [Render services](completed/render-services.md) | Done (prod switched at the auth release, 2026-12-19) |
+| [Environments](completed/environments.md) | Done (`stage` branch deleted 2026-12-19) |
+| [Document storage](completed/document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
+| [Supabase Auth](completed/supabase-auth.md) | Done (released to prod 2026-12-19) |
+| [Close workflow](completed/close-workflow.md) | Done (on prod 2026-12-20) |
 | [Agent evals](agent-evals.md) | In progress (step 0 on prod 2026-12-20) |
 
-Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work.
+Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work. When a plan is done, move it to [`completed/`](completed/) in that pull request and point its links there.
 
-Order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](document-storage.md)).
+Order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](completed/document-storage.md)).
 
 ## Checklist
 
 Every open item across the plans, in the order we'll do them. Tick it here and in its plan.
 
-**Model gateway** ([plan](model-gateway.md))
+**Model gateway** ([plan](completed/model-gateway.md))
 - [x] Parse one statement on staging and see its trace in Logfire
 
-**Render services** ([plan](render-services.md))
+**Render services** ([plan](completed/render-services.md))
 - [x] Four native services created: `personal-finance-ai-{backend,frontend}-{prod,stage}`
 - [x] Gateway, Logfire, storage and database variables set on both backends
 - [x] `main` deployed to both backends; `/health` returns 200
@@ -38,7 +38,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Prod frontend build command `npm ci && npm run build`, at the auth release (PR #53)
 - [x] iOS: new Staging and Release builds against the new URLs (Release on the phone, Staging on the simulator)
 
-**Environments** ([plan](environments.md))
+**Environments** ([plan](completed/environments.md))
 - [x] Local Postgres 18: `finance` (migrated, seeded) and `finance_test`
 - [x] Staging Supabase project `aeuagjidcqhnestjlaxk`: schema at head, RLS on
 - [x] Code: `get_settings()`, `extra: "ignore"`, `app/databases/session.py`, `DbSession`, local `DATABASE_URL` default
@@ -50,7 +50,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Prod migrated to head (deploy of `4a9ad57`, 2026-12-19)
 - [x] Delete the Supabase `stage` branch and its references (2026-12-19)
 
-**Document storage** ([plan](document-storage.md))
+**Document storage** ([plan](completed/document-storage.md))
 - [x] Bucket and S3 keys in staging and prod
 - [x] `scripts/check_storage.py` (passed on staging)
 - [x] Backend: `services/storage.py`, `storage_key` migration, readers take bytes, `FakeStore` tests
@@ -61,7 +61,7 @@ Every open item across the plans, in the order we'll do them. Tick it here and i
 - [x] Deploy the `file_path` migration to staging, then prod
 - [x] Upload a file on staging and parse it (the redeploy step was not run; see the plan)
 
-**Supabase Auth** ([plan](supabase-auth.md))
+**Supabase Auth** ([plan](completed/supabase-auth.md))
 - [x] Staging: sign-ups off, ES256 signing key, one user
 - [x] Prod: sign-ups off, one user (signing key already ES256)
 - [x] Backend: JWKS check, `CurrentUserId`, `/api` prefix, drop `users`, remove `SECRET_KEY`, `APP_ENV`, `bcrypt`, `python-jose`, `slowapi`
@@ -84,18 +84,18 @@ Not scheduled.
 - Decide whether APNs stays.
 - Delete the ignored `SCRUB_BEFORE_LLM` variable from both Render backends (dashboard only: the Render MCP can't remove one variable).
 
-**Close workflow** ([plan](close-workflow.md))
+**Close workflow** ([plan](completed/close-workflow.md))
 - [x] 0a. Detection rules, coverage check clean on real documents (#61, prod 2026-12-20)
 - [x] 0b. Private terms table and learning, on staging and prod (#62, #64; prod 2026-12-20)
 - [x] 1. Dead code (#63, staging and prod 2026-12-20)
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
 - [x] 4a. The workflow (#68, #69, staging 2026-12-20)
-- [x] 4b. Ingest efficiency (#70, staging 2026-12-20; Logfire check to do, no baseline)
-- [x] 5a. History match in code (#71, staging 2026-12-20; measure to do)
-- [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; measure to do)
-- [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; measure to do)
-- [x] 6. One close interface (#74, staging 2026-12-20; browser check to do)
+- [x] 4b. Ingest efficiency (#70, staging 2026-12-20; checked: one read per document, 52.5 s → 45.8 s)
+- [x] 5a. History match in code (#71, staging 2026-12-20; 36 of 74 rows matched, 2 changed by hand)
+- [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; 27% of rows changed by hand, down from 36%)
+- [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; 1 balance from statements: the bank export's balance column is empty)
+- [x] 6. One close interface (#74, staging 2026-12-20; closed November in the browser)
 - [x] 7. Docs (#75), a month closed on staging, prod (2026-12-20)
 
 **Agent evals** ([plan](agent-evals.md)), after close 0a

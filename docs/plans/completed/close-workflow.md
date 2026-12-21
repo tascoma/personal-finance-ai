@@ -218,17 +218,17 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **`file_readers.decode`** decodes by extension once; the router's peek and the parse share the result. A file that can't be read fails its parse with the reader's message, without a second download.
      - **`parse.ParseContext`**: keep terms, private terms and compiled paystub rules from one accounts query and one terms query per run. `suggest_for_paystub_line`, `account_keep_terms` and the `suggest_for_statement_txn` stub go (5a adds the history match in its place). The classifier keeps its own accounts query, one per run.
      - **`MODEL_CONCURRENCY = 4`** (`agents/models.py`) caps the extractions, and separately the classifier's batches. Storage reads run concurrently too.
-     - **Still to do:** on staging, check in Logfire that a month's ingest makes one storage read and one decode per document and a fixed number of account queries. No baseline was recorded, so there's no before-and-after.
+     - **Checked on staging, 2026-12-20.** November's ingest (4 files) made one storage read per document (the Render logs show 4 GETs), and the paystub and mortgage extractions started in the same millisecond. One decode per file and a fixed number of account queries are held by `test_ingest_reads_and_decodes_each_file_once` and `test_account_queries_do_not_grow_with_paystub_lines`; the traces don't record queries. Against the last pre-4b ingest of the same month on staging (`orchestrate-parse`, 17:27), wall time fell from 52.5 s to 45.8 s while also running the classifier (12.6 s) inside it. About 14 s of each run is spent between downloading the files and building the router's digests, mostly reading the PDFs, on staging's free instance.
 5. **Agents, tools and skills.** Each measured on staging before the next:
    - a. History match in code, only for descriptions always posted to one account, at confidence 0.95, replacing the stub (no agent change). Done in #71, with these choices:
      - **It runs at the start of `classify.classify_period`**, so ingest and the Journal page's Classify button both use it. Rows it matches count in the returned total and never reach the model.
      - **One query per run:** posted rows in other periods, grouped by normalized description (the SQL twin of `parse.normalize_description`), kept when they name exactly one account and that account is active.
-     - **Still to do:** measure on staging (rows matched, and how many of them get changed by hand).
+     - **Measured on staging, 2026-12-20 (November).** 36 of the 74 bank and card rows were matched from history (2 at ingest, 34 when the card statement was parsed again); 2 of the 36 were changed by hand (5.6%), just over the 1-in-20 target. Counted from the logs, and by rebuilding the match in SQL against the posted rows, since `ai_model` wasn't deployed yet.
    - b. Classifier with the `history` toolset and the `classify-transaction` skill. Done in #72, with these choices:
      - **`ClassifierDeps(history)`, not `PeriodDeps`.** Since 4b the classifier's batches run concurrently, and they can't share the request's session. `services/history.py` loads posted rows from other periods once per run (one query, grouped by normalized description and account, descriptions scrubbed), and `past_classifications` searches it in memory: substring match on the normalized description, active accounts only, newest first, at most 10.
      - **5a's match reads the same history** (`History.single_account`), so a classify run makes one history query, not two.
      - **The skill asks for every lookup in one response**, so history costs one extra model round trip per batch, plus one to load the skill.
-     - **Still to do:** on staging, count classifier suggestions changed by hand in a month, before and after.
+     - **Measured on staging, 2026-12-20 (November).** 18 of the 38 rows the model classified were changed by hand. Across the month 20 of 74 rows (27%) were changed, against 26 of 73 (36%) for the same month on prod with the old classifier, and 26–44% for August to October. Ongoing accuracy is read from `ai_account_code` from now on (agent evals).
    - c. `documents.statement_balance` (migration); mortgage principal and bank CSV balances suggested in the Balances step; `account_documents` and the reconcile-gap update; `close.reconcile` runs the analysis. Done in #73, with these choices:
      - **The mapper reads a running balance** (`BALANCE_ALIASES`) into `MappedTxn.balance`, alias-resolved layouts only; the schema mapper isn't asked for one. `statement_mapper.closing_balance` takes the latest row dated on or before period end; on a tie it takes the last row of that date in date order, reading the file's direction from its first and last dates.
      - **Only `bank_statement` exports keep a balance.** A card export's balance column may not follow the ledger's sign, so it's left out.
@@ -236,7 +236,7 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
      - **A statement's balance beats carrying forward**, and is suggested for any reconciled account, investments included. When two statements cover one account, the one parsed last wins.
      - **`account_documents`** returns each document's type, parse status, row count, net amount and printed balance; a mortgage statement counts for the loan too. File names are scrubbed.
      - **The analysis isn't stored.** `POST /close/reconcile` returns it on `CloseState.analysis` when gaps remain; a failed analysis leaves the reconciliation saved and returns none. The wizard shows it in the Reconcile step; `/reconcile/analyze` runs it again.
-     - **Still to do:** on a staging month, count the balances that arrive filled in (target about 6 of 17–19) and check the bank balances match what you'd type.
+     - **Measured on staging, 2026-12-20 (November).** One balance came from a statement: the mortgage's, which matched the saved balance. The bank export has a `Balance` column, but the bank leaves it empty in every month from July to November, so no bank balance can be read from it. The ~6 target assumed it was filled; the code is right, the data isn't there. The rest arrive carried forward (4a).
 
    Tests follow `docs/agents.md`: `FunctionModel` scripts the tool calls and checks the skill body and tool results reached the model; history matching and balance suggestions are tested in service tests.
 6. **One close interface.** The wizard on `/close`; Journal and Reconcile become wizard panels; the Period detail page becomes a summary. Remove the endpoints the close routes replaced. Vitest for the wizard's step logic. Done in #74, with these choices:
@@ -246,7 +246,7 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
    - **Saving balances sends only filled-in values.** Before, an empty field was saved as 0, which could mark the step done with a wrong balance.
    - **`/periods/{id}/journal` and `/reconcile` redirect to the wizard.** The Period page is a summary: counts, documents, Reopen and the danger zone.
    - **Removed endpoints:** `POST /periods/{id}/balances`, `/post`, `/reconcile`, `/reconcile/post-unrealized`, `/post-closing`, `/post-equity-rollup` (and `post_unrealized_gl_targeted`). `GET /reconcile` and `/reconcile/analyze` stay. iOS used none of them.
-   - **Still to do:** close a month in the browser on staging (step 7).
+   - **Checked in the browser:** November was closed on staging through the wizard (step 7).
 7. **Docs and release.** Update `docs/architecture.md`, `docs/backend.md` (the routes → workflows → services layering and the one-file-per-workflow rule), `docs/agents.md` (where agent runs live, the new tools and skill) and the README agent table and walk-through. Close one month end to end on staging, then deploy prod by hand.
    - **Docs done** (#75): architecture, backend and agents were updated in the PR for each step; this PR rewrites the README's close walk-through for the six wizard steps and the ingest stream.
    - **Staging close, 2026-12-20.** November 2026 was deleted on staging, created again, and closed from its four original files through the wizard. Against prod's November: all 19 stated balances, every balance sheet account's change and net income (a loss of $3,178.66) match to the cent. 8 rows landed in a different expense category, netting to zero (5 small Walmart charges Groceries vs Dining, where prod itself was inconsistent; 2 Topgolf Entertainment vs Hobbies; 1 bar Dining vs Alcohol). The card payment now posts from the card statement instead of a manual entry. 20 of 74 bank and card rows were changed by hand; history matches can't be told apart from the model's 0.95 until agent evals step 0 ships. Only the mortgage statement supplied a balance.
@@ -272,9 +272,9 @@ Each step is one PR (0 and 4 are two, 5 is three), merged and checked on staging
 - [x] 2. Two statuses (#66, staging and prod 2026-12-20)
 - [x] 3. Services flush, callers commit (#67, 2026-12-20)
 - [x] 4a. The workflow (#68, #69, staging 2026-12-20)
-- [x] 4b. Ingest efficiency (#70, staging 2026-12-20; Logfire check to do, no baseline)
-- [x] 5a. History match in code (#71, staging 2026-12-20; measure to do)
-- [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; measure to do)
-- [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; measure to do)
-- [x] 6. One close interface (#74, staging 2026-12-20; browser check to do)
+- [x] 4b. Ingest efficiency (#70, staging 2026-12-20; checked: one read per document, 52.5 s → 45.8 s)
+- [x] 5a. History match in code (#71, staging 2026-12-20; 36 of 74 rows matched, 2 changed by hand)
+- [x] 5b. Classifier with history tools and skill (#72, staging 2026-12-20; 27% of rows changed by hand, down from 36%)
+- [x] 5c. Statement balances, `account_documents`, automatic analysis (#73, staging 2026-12-20; 1 balance from statements: the bank export's balance column is empty)
+- [x] 6. One close interface (#74, staging 2026-12-20; closed November in the browser)
 - [x] 7. Docs (#75), a month closed on staging, prod (2026-12-20)
