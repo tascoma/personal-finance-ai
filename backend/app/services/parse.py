@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +67,14 @@ _PDF_TYPES = {"paystub": "paystub", "mortgage_statement": "mortgage statement"}
 # ── what a run loads once ───────────────────────────────────────────────────
 
 
+class PaystubRule(NamedTuple):
+    """An account's `paystub_mapping`, and which side of the paystub it applies to."""
+
+    pattern: re.Pattern[str]
+    account_code: int
+    is_earning: bool  # an Income account takes earnings; any other takes deductions and taxes
+
+
 @dataclass(slots=True)
 class ParseContext:
     """What every document in a run needs from the database, loaded once.
@@ -78,7 +87,7 @@ class ParseContext:
 
     keep_terms: list[str]
     redact_terms: list[PrivateTerm]
-    paystub_rules: list[tuple[re.Pattern[str], int]]
+    paystub_rules: list[PaystubRule]
     aliases: mask.Aliases = ()
 
 
@@ -89,7 +98,7 @@ async def load_context(db: AsyncSession) -> ParseContext:
         keep_terms=[a.account_name for a in accounts if a.is_active and a.account_name],
         redact_terms=await term_service.load(db),
         paystub_rules=[
-            (_wildcard_to_regex(a.paystub_mapping), a.account_code)
+            PaystubRule(_wildcard_to_regex(a.paystub_mapping), a.account_code, a.account_type == "Income")
             for a in accounts
             if a.paystub_mapping
         ],
@@ -103,17 +112,23 @@ def _wildcard_to_regex(pattern: str) -> re.Pattern[str]:
     alternatives = [alt.strip() for alt in pattern.split("|") if alt.strip()]
     parts = []
     for alt in alternatives:
-        escaped = re.escape(alt).replace(r"\*", ".*")
+        # A model sometimes drops the " *" the paystub prints after a label, so it's optional.
+        ending = "(?: .*)?" if alt.endswith(" *") else ""
+        escaped = re.escape(alt.removesuffix(" *")).replace(r"\*", ".*") + ending
         parts.append(escaped)
     joined = "|".join(parts)
     return re.compile(rf"^(?:{joined})$", re.IGNORECASE)
 
 
-def match_paystub_line(rules: list[tuple[re.Pattern[str], int]], label: str) -> int | None:
-    """The account whose `paystub_mapping` matches the label, or None."""
-    for pattern, account_code in rules:
-        if pattern.match(label.strip()):
-            return account_code
+def match_paystub_line(rules: list[PaystubRule], label: str, *, is_earning: bool) -> int | None:
+    """The account whose `paystub_mapping` matches the label, or None.
+
+    One label can be on both sides: the employer's stock contribution is income as an
+    earning and goes into the stock account as a deduction.
+    """
+    for rule in rules:
+        if rule.is_earning == is_earning and rule.pattern.match(label.strip()):
+            return rule.account_code
     return None
 
 
@@ -365,10 +380,16 @@ def _prepare_statement_txns(txns: list[ExtractedTxn]) -> list[_PreparedTxn]:
 def _prepare_paystub_lines(
     paystubs: ExtractedPaystubs,
     source_account_code: int | None,
-    rules: list[tuple[re.Pattern[str], int]],
+    rules: list[PaystubRule],
 ) -> list[_PreparedTxn]:
     prepared: list[_PreparedTxn] = []
     for paystub in paystubs.paystubs:
+        # It can't post like this, so its net pay is flagged now rather than found at posting.
+        unbalanced = paystub.imbalance() != 0
+        if unbalanced:
+            logger.warning(
+                "Paystub %s doesn't add up to its net pay: off by %s", paystub.pay_date, paystub.imbalance()
+            )
         for line in paystub.lines:
             if line.kind == "net_pay":
                 # Include net pay as the cash-to-checking transaction line.
@@ -380,11 +401,11 @@ def _prepare_paystub_lines(
                         amount=line.amount,  # always positive
                         suggested_account_code=source_account_code,
                         classifier_confidence=Decimal("1.000") if source_account_code else Decimal("0"),
-                        is_flagged=source_account_code is None,
+                        is_flagged=source_account_code is None or unbalanced,
                     )
                 )
                 continue
-            suggested = match_paystub_line(rules, line.label)
+            suggested = match_paystub_line(rules, line.label, is_earning=line.kind == "earning")
             if suggested is None:
                 logger.warning(
                     "No paystub_mapping match for label %r — line will be flagged for review",
