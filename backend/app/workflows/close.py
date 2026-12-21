@@ -60,6 +60,7 @@ from app.services import reconciliation as recon_service
 from app.services import route as route_service
 from app.services import stated_balance as stated_balance_service
 from app.services import transaction as transaction_service
+from app.services import transfers as transfers_service
 from app.services.document import mark_parse_failed, read_file
 from app.services.file_readers import Decoded, ParseError, decode
 
@@ -165,6 +166,20 @@ async def _save(
         logger.error("Extraction failed for document %s", job.document_id, exc_info=True)
         raise ParseError(f"Unexpected parse failure: {exc}") from exc
     return await parse_service.save(db, job, result)
+
+
+async def _match_transfers(db: AsyncSession, period_id: uuid.UUID) -> int:
+    """Match bank rows to the documents that already book them, and commit. Before classifying,
+    so the classifier never sees a matched row. A failure is logged, not raised."""
+    try:
+        matched = await transfers_service.match_period(db, period_id)
+        await db.commit()
+    except Exception:
+        logger.exception("Transfer matching failed for period %s — continuing", period_id)
+        await db.rollback()
+        return 0
+    logger.info("Matched %d bank rows to other documents in period %s", matched, period_id)
+    return matched
 
 
 async def _classify(db: AsyncSession, period_id: uuid.UUID) -> int:
@@ -355,6 +370,7 @@ async def ingest(
         for task in tasks.values():
             task.cancel()
 
+    transfers_matched = await _match_transfers(db, period_id) if parsed > 0 else 0
     classifier_updated = 0
     if any_classifier_requested and parsed > 0:
         yield {"event": "classifying"}
@@ -367,6 +383,7 @@ async def ingest(
         "needs_review": needs_review,
         "classifier_ran": any_classifier_requested and parsed > 0,
         "classifier_updated": classifier_updated,
+        "transfers_matched": transfers_matched,
     }
 
 
@@ -440,6 +457,7 @@ async def _ingest_one(
     yield {"event": "parsed", "file_name": file_name, "index": 1, "total": 1, **result}
 
     complete = result["status"] == "complete"
+    transfers_matched = await _match_transfers(db, period.period_id) if complete else 0
     classifier_ran = complete and document_type in CLASSIFIED_TYPES
     classifier_updated = 0
     if classifier_ran:
@@ -452,6 +470,7 @@ async def _ingest_one(
         "needs_review": 0,
         "classifier_ran": classifier_ran,
         "classifier_updated": classifier_updated,
+        "transfers_matched": transfers_matched,
     }
 
 

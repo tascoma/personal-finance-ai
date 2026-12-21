@@ -42,7 +42,7 @@ async def count_by_status(db: AsyncSession, period_id: uuid.UUID) -> Transaction
         and_(
             RawTransaction.status == "staged",
             RawTransaction.classifier_confidence == Decimal("0"),
-            RawTransaction.is_duplicate.is_(False),
+            RawTransaction.is_copy.is_(False),
         )
     )
     rows = (

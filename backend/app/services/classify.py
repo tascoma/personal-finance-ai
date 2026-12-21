@@ -43,7 +43,7 @@ async def classify_period(
             RawTransaction.period_id == period_id,
             RawTransaction.status == "staged",
             RawTransaction.classifier_confidence == Decimal("0"),
-            RawTransaction.is_duplicate.is_(False),
+            RawTransaction.is_copy.is_(False),
         )
     )
     candidates: Sequence[RawTransaction] = txns_result.all()

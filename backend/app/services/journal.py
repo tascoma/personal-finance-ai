@@ -177,7 +177,7 @@ async def _build_period_entries(
     query = select(RawTransaction).where(
         RawTransaction.period_id == period_id,
         RawTransaction.status == "approved",
-        RawTransaction.is_duplicate.is_(False),
+        RawTransaction.is_copy.is_(False),
     )
     if only is not None:
         query = query.where(RawTransaction.raw_txn_id.in_(only))
@@ -562,7 +562,7 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
         .where(
             RawTransaction.period_id == period_id,
             RawTransaction.status == "staged",
-            RawTransaction.is_duplicate.is_(False),
+            RawTransaction.is_copy.is_(False),
         )
         .order_by(RawTransaction.txn_date, RawTransaction.created_at)
     )
@@ -571,7 +571,7 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
         .where(
             RawTransaction.period_id == period_id,
             RawTransaction.status == "approved",
-            RawTransaction.is_duplicate.is_(False),
+            RawTransaction.is_copy.is_(False),
         )
         .order_by(RawTransaction.txn_date, RawTransaction.created_at)
     )
@@ -600,7 +600,7 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
 
     staged = list(staged_result.all())
     has_unclassified = any(
-        t.classifier_confidence == Decimal("0") and not t.is_duplicate for t in staged
+        t.classifier_confidence == Decimal("0") and not t.is_copy for t in staged
     )
 
     all_docs_result = await db.scalars(
