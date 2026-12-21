@@ -22,6 +22,9 @@ from app.services.parse import normalize_description
 from app.services.scrub import PrivateTerm
 
 SEARCH_LIMIT = 10
+# A description is split when no one account holds this share of its past postings. One stray
+# posting (a single Chick-fil-A row on Groceries) doesn't make a merchant ambiguous.
+SPLIT_SHARE = 0.9
 
 
 @dataclass(frozen=True)
@@ -44,24 +47,30 @@ class History:
     def __init__(self, groups: Sequence[_Group] = ()) -> None:
         self._groups = sorted(groups, key=lambda g: g.row.last_posted, reverse=True)
         accounts: dict[str, set[int]] = defaultdict(set)
+        posted: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
         for g in self._groups:
             accounts[g.key].add(g.row.account_code)
+            posted[g.key][g.row.account_code] += g.row.times_posted
         # A description always posted to one account that is still active.
         self._single = {
             g.key: g.row.account_code
             for g in self._groups
             if g.is_active and len(accounts[g.key]) == 1
         }
-        # A description posted to several accounts, like one store that sells groceries, fuel
-        # and household goods. No model can tell which from the text, so a person decides.
-        self._split = {key for key, codes in accounts.items() if len(codes) > 1}
+        # A description posted across several accounts, like one store that sells groceries,
+        # fuel and household goods. No model can tell which from the text, so a person decides.
+        self._split = {
+            key
+            for key, counts in posted.items()
+            if max(counts.values()) < SPLIT_SHARE * sum(counts.values())
+        }
 
     def single_account(self, description: str) -> int | None:
         """The account a description was always posted to, or None if never or to several."""
         return self._single.get(normalize_description(description))
 
     def is_split(self, description: str) -> bool:
-        """Whether a description was posted to more than one account before."""
+        """Whether a description's past postings are spread over accounts, none with 90%."""
         return normalize_description(description) in self._split
 
     def search(self, merchant: str, limit: int = SEARCH_LIMIT) -> list[PastClassification]:

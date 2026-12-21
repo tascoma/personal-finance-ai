@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
@@ -770,3 +771,23 @@ async def test_a_classify_run_sends_no_real_institution_names(
     async with session_factory() as session:
         saved = await session.get(RawTransaction, txn.raw_txn_id)
     assert saved.suggested_account_code == 520101
+
+
+@pytest.mark.parametrize(
+    ("counts", "split"),
+    [
+        ({520101: 39, 520102: 1}, False),  # one stray posting: still one merchant
+        ({520101: 9, 520102: 1}, False),  # exactly 90%
+        ({520101: 8, 520102: 1}, True),  # 89%
+        ({520101: 3, 520102: 2, 200101: 2}, True),  # a store that sells everything
+        ({520101: 5}, False),
+    ],
+)
+def test_a_description_is_split_when_no_account_holds_90_percent(counts, split):
+    from app.services.history import History, PastClassification, _Group
+
+    groups = [
+        _Group("big box", True, PastClassification("BIG BOX", code, "x", n, date(2025, 12, 1)))
+        for code, n in counts.items()
+    ]
+    assert History(groups).is_split("BIG BOX") is split
