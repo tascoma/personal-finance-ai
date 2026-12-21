@@ -17,7 +17,7 @@ from app.schemas.account import AccountRead
 from app.schemas.document import DocumentRead
 from app.schemas.journal import JournalEntryRead, JournalLineRead
 from app.schemas.period import PeriodRead
-from app.schemas.raw_transaction import RawTransactionRead
+from app.schemas.raw_transaction import MatchedTransactionRead, RawTransactionRead
 from app.schemas.reconciliation import (
     EquityRollupPreview,
     ReconciliationDetail,
@@ -268,6 +268,7 @@ class JournalPageResponse(BaseModel):
     accounts: list[AccountRead]
     staged: list[RawTransactionRead]
     approved: list[RawTransactionRead]
+    matched: list[MatchedTransactionRead] = []
     entries: list[JournalEntryWithLines]
     has_unclassified: bool
     documents: list[DocumentRead]

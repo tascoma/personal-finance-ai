@@ -20,6 +20,10 @@ export function unapproveTransaction(periodId: string, txnId: string): Promise<R
   return post<RawTransaction>(`/periods/${periodId}/transactions/${txnId}/unapprove`)
 }
 
+export function unmatchTransaction(periodId: string, txnId: string): Promise<RawTransaction> {
+  return post<RawTransaction>(`/periods/${periodId}/transactions/${txnId}/unmatch`)
+}
+
 export function rejectTransaction(periodId: string, txnId: string): Promise<{ ok: boolean }> {
   return del<{ ok: boolean }>(`/periods/${periodId}/transactions/${txnId}`)
 }

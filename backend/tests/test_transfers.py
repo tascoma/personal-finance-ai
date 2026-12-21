@@ -213,3 +213,44 @@ async def test_a_matched_row_counts_as_a_copy(factory, period):
         row = await session.scalar(select(RawTransaction).where(RawTransaction.description == "BANK payroll"))
     assert free == []
     assert row.is_copy
+
+
+async def test_review_lists_each_match_with_what_it_matched(factory, period, client):
+    await _paystub(factory, period)
+    await _document(factory, period, "credit_card", CARD, [(5, "PAYMENT", "100.00", None)])
+    await _document(factory, period, "bank_statement", CHECKING, [
+        (5, "BANK payroll", "2784.77", None),
+        (6, "BANK card", "-100.00", None),
+        (9, "BANK electricity", "-88.10", None),
+    ])
+    await _match(factory, period)
+
+    page = (await client.get(f"/api/periods/{period.period_id}/journal")).json()
+
+    assert [(m["description"], m["matched_with"]) for m in page["matched"]] == [
+        ("BANK payroll", "paystub net pay, Nov 5"),
+        ("BANK card", "card payment, Nov 5"),
+    ]
+    assert "BANK payroll" not in {t["description"] for t in page["staged"]}
+    assert "BANK electricity" in {t["description"] for t in page["staged"]}
+
+
+async def test_an_unmatched_row_is_reviewed_like_any_other_and_never_matched_again(factory, period, client):
+    await _paystub(factory, period)
+    await _document(factory, period, "bank_statement", CHECKING, [(5, "BANK payroll", "2784.77", None)])
+    await _match(factory, period)
+    page = (await client.get(f"/api/periods/{period.period_id}/journal")).json()
+    row_id = page["matched"][0]["raw_txn_id"]
+
+    r = await client.post(f"/api/periods/{period.period_id}/transactions/{row_id}/unmatch")
+    assert r.status_code == 200
+    assert r.json()["matched_txn_id"] is None
+
+    assert await _match(factory, period) == 0
+    page = (await client.get(f"/api/periods/{period.period_id}/journal")).json()
+    assert page["matched"] == []
+    assert "BANK payroll" in {t["description"] for t in page["staged"]}
+    assert page["has_unclassified"]  # ready for the classifier
+
+    again = await client.post(f"/api/periods/{period.period_id}/transactions/{row_id}/unmatch")
+    assert again.status_code == 404  # not a matched row any more

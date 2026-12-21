@@ -46,6 +46,7 @@ from app.schemas.document import DocumentRead
 from app.schemas.journal import JournalEntryRead, JournalLineRead
 from app.schemas.period import PeriodRead
 from app.schemas.raw_transaction import RawTransactionRead
+from app.services import transfers as transfers_service
 
 logger = logging.getLogger(__name__)
 
@@ -619,6 +620,7 @@ async def build_page(db: AsyncSession, period: Period) -> JournalPageResponse:
         accounts=[AccountRead.model_validate(a) for a in accounts],
         staged=[RawTransactionRead.model_validate(t) for t in staged],
         approved=[RawTransactionRead.model_validate(t) for t in approved_result.all()],
+        matched=await transfers_service.matched_rows(db, period_id),
         entries=[_build_entry_with_lines(e, lines_by_entry, rows_by_entry) for e in entries_result.all()],
         has_unclassified=has_unclassified,
         documents=[DocumentRead.model_validate(d) for d in all_docs],
