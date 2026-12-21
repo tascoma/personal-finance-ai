@@ -11,6 +11,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Supabase Auth](completed/supabase-auth.md) | Done (released to prod 2026-12-19) |
 | [Close workflow](completed/close-workflow.md) | Done (on prod 2026-12-20) |
 | [Agent evals](agent-evals.md) | In progress (step 1 done 2026-12-21; step 2 next) |
+| [Source accounts and transfers](source-accounts-and-transfers.md) | Planned (for review, 2026-12-21) |
 | [Assistant](assistant.md) | Planned |
 | [Plaid](plaid.md) | Planned (production access to decide) |
 
@@ -105,10 +106,16 @@ Not scheduled.
 **Agent evals** ([plan](agent-evals.md))
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval
-- [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map
-- [ ] 3. Router and extractor evals, month replay
+- [x] 2. Classifier model sweep, per-agent model map (#84, #85: classifier on GPT-6.1 Terra)
+- [ ] 3. Router and extractor evals, month replay (router eval done 2026-12-21)
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
+
+**Source accounts and transfers** ([plan](source-accounts-and-transfers.md))
+- [ ] 1. Source accounts from the books (per-type lookup, account-type guard)
+- [ ] 2. Transfer matching (paystub, mortgage, card payment against the bank)
+- [ ] 3. Review: matched group and unmatch
+- [ ] 4. December checked on local, then staging
 
 **Assistant** ([plan](assistant.md)), after agent evals step 2
 - [ ] 1. Chat plumbing: tables, service, streaming routes

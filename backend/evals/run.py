@@ -5,6 +5,10 @@ Usage (from backend/):
     uv run python -m evals.run classifier --models gateway/anthropic:claude-haiku-5-5 --months 2026-10,2026-11
     uv run python -m evals.run classifier --models catalog --screen      # screen every candidate
     uv run python -m evals.run classifier --models a,b,c --repeat 3      # confirm the top ones
+    uv run python -m evals.run router --originals ~/path/to/source/documents
+
+The router eval reads each document from the originals folder (one `MM_Month` folder per
+month, or set EVALS_ORIGINALS), and scores the document type and source account it picks.
 
 A sweep screens every model in `evals/models.py` on the 2 latest months, then confirms the top
 few on every month, several times. With --repeat, the summary shows each model's spread across
@@ -18,6 +22,7 @@ never in CI. Prints a table per model and a pooled summary, and writes each mode
 import argparse
 import asyncio
 import json
+import os
 import re
 import statistics
 from datetime import date, datetime
@@ -26,11 +31,12 @@ from pathlib import Path
 
 from pydantic_evals import Dataset
 
-from app.agents.models import CLASSIFIER_MODEL, MODEL_CONCURRENCY
+from app.agents.models import CLASSIFIER_MODEL, MODEL_CONCURRENCY, ROUTER_MODEL
 from app.core.config import get_settings
 from app.core.tracing import setup_tracing
 from app.databases.session import SessionLocal, engine
 from evals import models as catalog
+from evals import router as router_eval
 from evals.build import classifier_cases
 from evals.classifier import ClassifierRun, ClassifierScore, Counts, classify_month, misses, score
 
@@ -121,13 +127,74 @@ async def run_classifier(
         print(pick(summary))
 
 
+async def run_router(
+    models: list[str], months: list[date] | None, repeat: int, originals: Path, screen: bool = False
+) -> None:
+    async with SessionLocal() as db:
+        cases, missing = await router_eval.router_cases(db, originals, months)
+    await engine.dispose()
+    if not cases:
+        raise SystemExit(f"No documents from closed periods found in {originals}.")
+    if screen:
+        cases = cases[-SCREEN_MONTHS:]
+    docs = sum(len(c.metadata.expected) for c in cases)
+    print(f"{len(cases)} months, {docs} documents ({len(missing)} without a file: {', '.join(missing) or 'none'})")
+
+    dataset = Dataset(name="router", cases=cases)
+    OUT_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    summary = []
+    for model in models:
+        report = await dataset.evaluate(
+            partial(router_eval.route_month, model_name=model),
+            name=model,
+            repeat=repeat,
+            max_concurrency=MODEL_CONCURRENCY,
+            progress=False,
+        )
+        total, seconds, failed, wrong = router_eval.RouterCounts(), 0.0, 0, []
+        tokens_in = tokens_out = 0
+        passes: dict[str, router_eval.RouterCounts] = {}
+        for case in report.cases:
+            run: router_eval.RouterRun = case.output
+            counts = router_eval.score(run, case.metadata)
+            total += counts
+            m = _PASS.search(case.name)
+            key = m.group(1) if m else "1"
+            passes[key] = passes.get(key, router_eval.RouterCounts()) + counts
+            tokens_in += run.input_tokens
+            tokens_out += run.output_tokens
+            seconds += run.seconds
+            failed += run.failed
+            wrong += router_eval.misses(case.inputs, run, case.metadata)
+        failed += len(report.failures)
+        priced = catalog.cost(model, tokens_in, tokens_out)
+        cost = float(priced) / (len(cases) * repeat) if priced is not None else None
+        name = model.removeprefix("gateway/").replace(":", "_").replace("/", "_")
+        (OUT_DIR / f"{stamp}-router-{name}.json").write_text(json.dumps(wrong, indent=1))
+        per_pass = [p.rates()["both"] for p in passes.values()]
+        summary.append((model, total, cost, seconds, failed, per_pass))
+
+    print(f"\nPooled over {len(cases)} months x {repeat} (misses in {OUT_DIR}/{stamp}-*):")
+    print(f"{'model':45} {'docs':>5} {'both':>6} {'± run':>6} {'type':>6} {'source':>6} "
+          f"{'left':>5} {'$/month':>8} {'secs':>6} {'fail':>4}")
+    for model, c, cost, seconds, failed, per_pass in summary:
+        r = c.rates()
+        cost_text = f"{cost:8.4f}" if cost is not None else "       ?"
+        print(f"{model:45} {c.docs:5} {r['both']:6.1%} {_spread(per_pass):6.1%} {r['type']:6.1%} "
+              f"{r['source']:6.1%} {c.missing:5} {cost_text} {seconds:6.0f} {failed:4}")
+    if repeat > 1 and len(summary) > 1:
+        print(pick(summary))
+
+
 def _spread(scores: list[float]) -> float:
     """One run's noise: the standard deviation across passes, 0 with one pass."""
     return statistics.stdev(scores) if len(scores) > 1 else 0.0
 
 
 def pick(summary: list) -> str:
-    """The cheapest model whose model-row accuracy is within the runs' noise of the best.
+    """The cheapest model whose score (model-row accuracy, or both-right for the router) is
+    within the runs' noise of the best.
 
     The bar is the best mean minus the larger of the two models' spreads (one standard
     deviation of their pass scores). A model with failed batches never meets it.
@@ -149,9 +216,10 @@ def pick(summary: list) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    parser.add_argument("agent", choices=["classifier"])
+    parser.add_argument("agent", choices=["classifier", "router"])
+    parser.add_argument("--models", help="comma-separated gateway model names, or 'catalog'; default the agent's")
     parser.add_argument(
-        "--models", default=CLASSIFIER_MODEL, help="comma-separated gateway model names, or 'catalog'"
+        "--originals", default=os.environ.get("EVALS_ORIGINALS"), help="folder of original documents (router)"
     )
     parser.add_argument("--screen", action="store_true", help=f"only the {SCREEN_MONTHS} latest months")
     parser.add_argument("--months", help="comma-separated YYYY-MM; default all")
@@ -162,12 +230,20 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_tracing(get_settings())
-    if args.models == "catalog":
+    if args.models is None:
+        models = [CLASSIFIER_MODEL if args.agent == "classifier" else ROUTER_MODEL]
+    elif args.models == "catalog":
         models = [c.name for c in catalog.CATALOG]
     else:
         models = [m.strip() for m in args.models.split(",") if m.strip()]
     catalog.check_approved(models)
     months = [_month(m.strip()) for m in args.months.split(",")] if args.months else None
+    if args.agent == "router":
+        if not args.originals:
+            raise SystemExit("The router eval needs --originals (or EVALS_ORIGINALS).")
+        folder = Path(args.originals).expanduser()
+        asyncio.run(run_router(models, months, args.repeat, folder, screen=args.screen))
+        return
     asyncio.run(
         run_classifier(models, months, args.repeat, aliases=not args.no_aliases, screen=args.screen)
     )
