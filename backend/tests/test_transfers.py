@@ -11,6 +11,7 @@ from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import period as period_service
+from app.services import transaction as transaction_service
 from app.services import transfers
 
 CHECKING, SAVINGS, CARD, LOAN, ESCROW, INTEREST, SALARY, TAX = (
@@ -254,3 +255,36 @@ async def test_an_unmatched_row_is_reviewed_like_any_other_and_never_matched_aga
 
     again = await client.post(f"/api/periods/{period.period_id}/transactions/{row_id}/unmatch")
     assert again.status_code == 404  # not a matched row any more
+
+
+async def test_a_matched_row_doesnt_hold_up_review(factory, period, client):
+    """Approving every row on the review tab finishes the step: matched rows aren't on it."""
+    await _paystub(factory, period)
+    await _document(factory, period, "bank_statement", CHECKING, [(5, "BANK payroll", "2784.77", None)])
+    await _match(factory, period)
+    url = f"/api/periods/{period.period_id}"
+
+    staged = (await client.get(f"{url}/journal")).json()["staged"]
+    assert (await client.get(url)).json()["staged_count"] == len(staged) == 3
+    for row in staged:
+        assert (await client.post(f"{url}/transactions/{row['raw_txn_id']}/approve")).status_code == 200
+
+    steps = {step["key"]: step for step in (await client.get(f"{url}/close")).json()["steps"]}
+    assert steps["review"]["done"]
+
+
+async def test_reject_all_keeps_matched_rows(factory, period):
+    await _document(factory, period, "bank_statement", CHECKING, [
+        (5, "BANK payroll", "2784.77", None), (9, "BANK electricity", "-88.10", None),
+    ])
+    await _paystub(factory, period)
+    await _match(factory, period)
+    async with factory() as session:
+        # The paystub is approved already, so only the bank's rows are to review.
+        for row in await session.scalars(select(RawTransaction)):
+            if not row.description.startswith("BANK"):
+                row.status = "approved"
+        await session.flush()
+        assert await transaction_service.reject_all_staged(session, period.period_id) == 1
+        await session.commit()
+    assert await _matches(factory, period) == {"BANK payroll": "Net Pay"}
