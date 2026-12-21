@@ -138,6 +138,11 @@ Each step is one PR.
 
      Without the rule, GPT-5.4 Mini scored 56.5% and Gemini 3.5 Flash-Lite broke (43 failed batches). **The classifier moves to GPT-6.1 Terra**: the only model that meets the bar, and about half as many wrong rows that skip review as Haiku (≈ 1.7 a month vs 2.4). It costs about 4 cents a month more than Luna.
 3. **Router and extractor evals, and the month replay.** Cases from the originals folder (the same one the scrub coverage check uses). Sweep models for each. Add the end-to-end month replay that structural changes are judged by.
+   Router eval built 2026-12-21 (branch `feat/evals-router`):
+   - **`python -m evals.run router --originals <folder>`** (or `EVALS_ORIGINALS`): one case per closed month, its documents in one router call, each read from `<folder>/<MM>_<Month>/<file name>` and peeked, scrubbed and masked by the same functions production uses, now in `services/route.py`. A document is right when both its type and its source account match what was posted. 41 documents, January–November.
+   - **The router's source-account rule was wrong for mortgages**: it said to match "the loan account", which would have booked principal against Mortgage Payable on both sides. The source account is the fixed side of every entry (the paying account for a mortgage); the prompt now says so, and `settle_mortgage_source` keeps a mortgage on an asset account.
+   - **Sweep** (6 models × 11 months × 3, about $0.50): type right on every document for every model; all misses were blank accounts, never wrong ones. Gemini 3.5 Flash-Lite 100%, Gemini 3.1 Flash-Lite 97.6%, GPT-5.4 Mini 95.9%, GPT-6.1 Terra 92.7%, Haiku and GPT-6 Luna 89.4%. **The router stays on Haiku**: [source accounts and transfers](source-accounts-and-transfers.md) takes the account from the books first, which leaves the router only new kinds of document.
+   - Left: the extractor evals and the month replay.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
 
@@ -157,6 +162,6 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
 - [ ] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: merged 2026-12-21, GPT-6.1 Terra; staging card run classified with Terra, Walmart rows flagged; split threshold set to 90%. Left: prod release
-- [ ] 3. Router and extractor evals, month replay
+- [ ] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); extractors and replay left
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)

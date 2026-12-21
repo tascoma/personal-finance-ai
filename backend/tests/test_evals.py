@@ -1,6 +1,7 @@
 """Tests for the classifier eval: case building, the month runner and scoring."""
 
 import asyncio
+import uuid
 from datetime import date
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import TxnInput, classifier_agent
 from app.agents.models import CLASSIFIER_MODEL
+from app.agents.router import router_agent
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
@@ -20,6 +22,7 @@ from app.services import history as history_service
 from app.services import period as period_service
 from evals import classifier as eval_classifier
 from evals import models as catalog
+from evals import router as router_eval
 from evals import run as run_module
 from evals.build import AnswerKey, ClassifierInputs, classifier_cases
 from evals.classifier import ClassifierRun, Counts, Suggestion, classify_month, misses, score
@@ -29,9 +32,10 @@ from evals.classifier import ClassifierRun, Counts, Suggestion, classify_month, 
 
 @pytest.fixture(autouse=True)
 def offline_eval_model(monkeypatch):
-    """conftest's `offline_models` covers the app's services, not `evals.classifier`, whose
+    """conftest's `offline_models` covers the app's services, not the evals' modules, whose
     `get_model` would raise here for want of a gateway key. The agent's override replaces it."""
     monkeypatch.setattr(eval_classifier, "get_model", lambda _name: TestModel())
+    monkeypatch.setattr(router_eval, "get_model", lambda _name: TestModel())
 
 
 @pytest_asyncio.fixture
@@ -360,3 +364,59 @@ def test_a_split_description_never_counts_as_confident():
 
     assert inputs.history.is_split(" Big  Box ")
     assert (c.model_correct, c.confident, c.confident_correct) == (2, 1, 1)
+
+
+# ── router ────────────────────────────────────────────────────────────────────
+
+
+def _router_inputs() -> router_eval.RouterInputs:
+    return router_eval.RouterInputs(
+        period_start=date(2026, 3, 1), prompt="docs", paid_from=100101,
+        account_types={100101: "Asset", 200101: "Liability", 210102: "Liability"},
+    )
+
+
+async def test_route_month_settles_a_mortgage_on_the_paying_account():
+    card, mortgage = uuid.uuid4(), uuid.uuid4()
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"steps": [
+            {"document_id": str(card), "resolved_type": "credit_card", "type_reason": "t",
+             "resolved_source_account_code": 200101},
+            {"document_id": str(mortgage), "resolved_type": "mortgage_statement", "type_reason": "t",
+             "resolved_source_account_code": 210102},  # the loan: settled to the payer
+        ]})])
+
+    with router_agent.override(model=FunctionModel(reply)):
+        run = await router_eval.route_month(_router_inputs(), CLASSIFIER_MODEL)
+
+    assert run.plans == {str(card): ("credit_card", 200101), str(mortgage): ("mortgage_statement", 100101)}
+    assert run.failed == 0
+
+
+async def test_route_month_counts_a_failure_instead_of_raising():
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("provider down")
+
+    with router_agent.override(model=FunctionModel(reply)):
+        run = await router_eval.route_month(_router_inputs(), CLASSIFIER_MODEL)
+
+    assert (run.failed, run.plans) == (1, {})
+
+
+def test_router_score_and_misses():
+    key = router_eval.RouterKey({"a": ("credit_card", 200101), "b": ("paystub", 100101),
+                                 "c": ("bank_statement", 100101), "d": ("mortgage_statement", 100101)})
+    run = router_eval.RouterRun(plans={
+        "a": ("credit_card", 200101),  # right
+        "b": ("paystub", None),  # type right, no account
+        "c": ("credit_card", 100101),  # account right, wrong type
+    })  # "d" left out
+
+    c = router_eval.score(run, key)
+
+    assert c == router_eval.RouterCounts(docs=4, type_right=2, source_right=2, both_right=1, missing=1)
+    assert c.rates() == {"type": 0.5, "source": 0.5, "both": 0.25}
+    assert {m["got"] and tuple(m["got"]) for m in router_eval.misses(_router_inputs(), run, key)} == {
+        ("paystub", None), ("credit_card", 100101), None,
+    }

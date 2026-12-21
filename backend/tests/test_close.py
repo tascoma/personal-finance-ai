@@ -35,6 +35,7 @@ from app.services import apns as apns_service
 from app.services import classify as classify_service
 from app.services import parse as parse_service
 from app.services import period as period_service
+from app.services import route as route_service
 from app.services import term as term_service
 from app.services.scrub import PrivateTerm
 from app.workflows import close
@@ -624,7 +625,7 @@ async def _digest_for(store, name: str, contents: str, keep_terms=(), redact_ter
         storage_key=key,
         parse_status="pending",
     )
-    return close._build_digest(doc, await close._read(doc), keep_terms, redact_terms)
+    return route_service.build_digest(doc, await close._read(doc), keep_terms, redact_terms)
 
 
 async def test_csv_digest_peek_is_scrubbed(store):

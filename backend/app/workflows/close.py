@@ -24,7 +24,6 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Sequence
 from datetime import timedelta
 from decimal import Decimal
-from pathlib import Path
 
 from fastapi import BackgroundTasks
 from sqlalchemy import exists, func, select
@@ -32,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import MODEL_CONCURRENCY, ROUTER_MODEL, AgentError, get_model
 from app.agents.reconciliation import ReconciliationAnalysis
-from app.agents.router import AccountChoice, DocumentDigest, DocumentPlan, RoutingPlan, router_agent
+from app.agents.router import DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -54,15 +53,15 @@ from app.services import apns as apns_service
 from app.services import classify as classify_service
 from app.services import document as document_service
 from app.services import journal as journal_service
-from app.services import mask, scrub
+from app.services import mask
 from app.services import parse as parse_service
 from app.services import period as period_service
 from app.services import reconciliation as recon_service
+from app.services import route as route_service
 from app.services import stated_balance as stated_balance_service
 from app.services import transaction as transaction_service
 from app.services.document import mark_parse_failed, read_file
 from app.services.file_readers import Decoded, ParseError, decode
-from app.services.scrub import PrivateTerm, redact_columns
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +73,6 @@ class CloseError(Exception):
 # Only these types carry transactions for the classifier to categorize.
 CLASSIFIED_TYPES = frozenset({"bank_statement", "credit_card"})
 
-PDF_PEEK_CHARS = 2500
-TABULAR_PEEK_ROWS = 15
 
 
 async def _read(document: Document) -> Decoded | ParseError:
@@ -94,117 +91,6 @@ async def _read(document: Document) -> Decoded | ParseError:
     except Exception as exc:
         logger.exception("Unexpected error reading document %s (%s)", document.document_id, document.file_name)
         return ParseError(f"error reading file: {exc}")
-
-
-def _peek(decoded: Decoded) -> str:
-    """The start of a decoded file, with identifier columns masked by header name.
-
-    Masking by header happens before the peek is even rendered: the pattern rules
-    that run later need 9+ digits to fire, so a 7- or 8-digit account number would
-    otherwise reach the prompt in full.
-    """
-    if decoded.pdf_text is not None:
-        return decoded.pdf_text[:PDF_PEEK_CHARS]
-    if decoded.csv_rows is not None:
-        rows = decoded.csv_rows
-        headers = list(rows[0].keys())
-        cells, _ = redact_columns(headers, [[r.get(h) for h in headers] for r in rows[:TABULAR_PEEK_ROWS]])
-        return "\n".join(
-            ", ".join(f"{h}={v}" for h, v in zip(headers, row, strict=False)) for row in cells
-        )
-    rows_x = decoded.xlsx_rows or [[]]
-    headers_x = [str(c) if c is not None else "" for c in rows_x[0]]
-    cells_x, _ = redact_columns(headers_x, rows_x[1:TABULAR_PEEK_ROWS])
-    return "\n".join([" | ".join(headers_x)] + [" | ".join(row) for row in cells_x])
-
-
-def _build_digest(
-    document: Document,
-    decoded: Decoded | ParseError,
-    keep_terms: Sequence[str] = (),
-    redact_terms: Sequence[PrivateTerm] = (),
-) -> DocumentDigest:
-    """A small, redacted peek at the file for the router's routing decision.
-
-    The peek is the highest-PII payload in the pipeline — the top of a statement
-    is exactly where the account holder's name, mailing address, and full account
-    number sit — so it is redacted before it leaves. `keep_terms` protects the
-    institution and product names the router matches on.
-    """
-    if isinstance(decoded, ParseError):
-        peek = f"(could not read file: {decoded})"
-    else:
-        peek = _peek(decoded)
-        if not peek.strip():
-            logger.warning(
-                "Digest peek for document %s (%s) is empty — router will only see the filename",
-                document.document_id,
-                document.file_name,
-            )
-
-    # Scrub after the peek is already sliced so the regex work stays bounded
-    # by PDF_PEEK_CHARS rather than running over the whole document.
-    # The read-failure path is scrubbed too: a ParseError message quotes the
-    # file name, and an upload called "Jane Doe Statement 1234567890.pdf"
-    # would otherwise reach the prompt twice over.
-    peek, report = scrub.for_llm(peek, "document", keep_terms=keep_terms, redact_terms=redact_terms)
-    # A filename like "Jane Doe Statement.pdf" leaks through the digest too,
-    # while "Credit Card - 6120_04-01-2026.csv" keeps its useful last-4.
-    file_name, _ = scrub.for_llm(
-        document.file_name, "description", keep_terms=keep_terms, redact_terms=redact_terms
-    )
-    logger.info(
-        "Built digest for document %s: %d chars, %s", document.document_id, len(peek), report.summary()
-    )
-    return DocumentDigest(
-        document_id=document.document_id,
-        file_name=file_name,
-        file_extension=Path(document.file_name).suffix.lower(),
-        content_peek=peek,
-    )
-
-
-async def _load_account_choices(db: AsyncSession) -> tuple[list[AccountChoice], dict[int, Account]]:
-    result = await db.scalars(
-        select(Account).where(Account.is_active.is_(True)).order_by(Account.account_code)
-    )
-    accounts = result.all()
-    by_code = {a.account_code: a for a in accounts}
-    choices = [
-        AccountChoice(
-            account_code=a.account_code,
-            account_name=a.account_name,
-            account_type=a.account_type,
-            sub_category=a.sub_category,
-        )
-        for a in accounts
-    ]
-    return choices, by_code
-
-
-def _format_accounts(accounts: list[AccountChoice]) -> str:
-    if not accounts:
-        return "(no accounts configured)"
-    lines = []
-    for a in accounts:
-        sub = f" · {a.sub_category}" if a.sub_category else ""
-        lines.append(f"  - {a.account_code}: {a.account_name} ({a.account_type}{sub})")
-    return "\n".join(lines)
-
-
-def _routing_prompt(digests: list[DocumentDigest], accounts: list[AccountChoice]) -> str:
-    blocks = [
-        "Chart of accounts (use these account_code values for resolved_source_account_code):\n"
-        + _format_accounts(accounts)
-    ]
-    for d in digests:
-        blocks.append(
-            f"document_id: {d.document_id}\n"
-            f"file_name: {d.file_name}\n"
-            f"file_extension: {d.file_extension}\n"
-            f"content_peek:\n{d.content_peek}"
-        )
-    return "\n\n---\n\n".join(blocks)
 
 
 async def _record_parse_failure(db: AsyncSession, document_id: uuid.UUID) -> None:
@@ -343,12 +229,12 @@ async def ingest(
     docs_by_id: dict[uuid.UUID, Document] = {d.document_id: d for d in pending}
     # Accounts load first: their names are the scrubber's keep_terms, so an
     # institution or product name is never redacted out of a digest peek.
-    account_choices, accounts_by_code = await _load_account_choices(db)
+    account_choices, accounts_by_code = await route_service.load_account_choices(db)
     ctx = await parse_service.load_context(db)
     # Every file is downloaded and decoded once, here; the parse reuses it.
     files = dict(zip(docs_by_id, await asyncio.gather(*(_read(d) for d in pending)), strict=True))
     digests = [
-        _build_digest(d, files[d.document_id], ctx.keep_terms, ctx.redact_terms) for d in pending
+        route_service.build_digest(d, files[d.document_id], ctx.keep_terms, ctx.redact_terms) for d in pending
     ]
 
     logger.info(
@@ -366,7 +252,7 @@ async def ingest(
     yield {"event": "planning"}
 
     try:
-        prompt = mask.for_llm(_routing_prompt(digests, account_choices), ctx.aliases)
+        prompt = mask.for_llm(route_service.routing_prompt(digests, account_choices), ctx.aliases)
         plan: RoutingPlan = mask.restore(
             (await router_agent.run(prompt, model=get_model(ROUTER_MODEL))).output, ctx.aliases
         )
@@ -411,11 +297,14 @@ async def ingest(
     # terms, so it stays sequential: a term found in one document is redacted from
     # the next before any model sees either.
     outcomes: list[tuple[Document, str, parse_service.Job | dict]] = []
+    paid_from = await route_service.last_mortgage_payer(db, period.period_start)
+    account_types = {code: a.account_type for code, a in accounts_by_code.items()}
     for step in plan.steps:
         doc = docs_by_id.get(step.document_id)
         if doc is None:
             logger.warning("Router returned unknown document_id %s — skipping", step.document_id)
             continue
+        step = route_service.settle_mortgage_source(step, account_types, paid_from)
         if not _apply_routing(doc, step, accounts_by_code) and step.resolved_type != "opening_balances":
             logger.warning(
                 "Document %s (%s) needs review: orchestrator could not resolve a source account "
