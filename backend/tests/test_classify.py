@@ -12,7 +12,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import ClassifierOutput, TxnInput, TxnSuggestion, classifier_agent
-from app.agents.models import AGENT_MODEL
+from app.agents.models import CLASSIFIER_MODEL
 from app.dependencies.auth import get_current_user_id
 from app.dependencies.db import get_db
 from app.main import app
@@ -513,6 +513,33 @@ async def test_classify_sends_split_history_to_the_model(session_factory, statem
         assert (await session.get(RawTransaction, split.raw_txn_id)).classifier_confidence == Decimal("0.600")
 
 
+async def test_a_split_description_is_flagged_however_sure_the_model_is(
+    session_factory, statement_doc, open_period, monkeypatch
+):
+    # One store, several accounts: the description can't say which, so a person decides.
+    await _add_posted_history(session_factory, "BIG BOX STORE #1", 520101, month=11)
+    await _add_posted_history(session_factory, "BIG BOX STORE #1", 200101, month=12)
+    split = await _add_staged_txn(session_factory, statement_doc, "BIG BOX STORE #1", Decimal("-40.00"))
+    fresh = await _add_staged_txn(session_factory, statement_doc, "NEW CAFE", Decimal("-8.00"))
+    mock_run = AsyncMock(return_value=ClassifierOutput(suggestions=[
+        TxnSuggestion(id=split.raw_txn_id.hex[:8], account_code=520101, confidence=0.95, reasoning="store"),
+        TxnSuggestion(id=fresh.raw_txn_id.hex[:8], account_code=520101, confidence=0.95, reasoning="cafe"),
+    ]))
+    stub_agent(monkeypatch, classifier_agent, mock_run)
+
+    async with session_factory() as session:
+        await classify_service.classify_period(session, open_period.period_id)
+        await session.commit()
+
+    async with session_factory() as session:
+        flagged = await session.get(RawTransaction, split.raw_txn_id)
+        unflagged = await session.get(RawTransaction, fresh.raw_txn_id)
+    assert flagged.suggested_account_code == 520101  # pre-filled for the review
+    assert flagged.classifier_confidence == Decimal("0.950")  # the model's, kept as is
+    assert flagged.is_flagged is True
+    assert unflagged.is_flagged is False
+
+
 async def test_classify_ignores_unposted_history(session_factory, statement_doc, open_period, monkeypatch):
     # A row staged (not posted) in another period, and one posted in this period, are not history.
     async with session_factory() as session:
@@ -666,7 +693,7 @@ async def test_classify_keeps_the_ai_suggestion_after_a_hand_edit(
     assert updated.classifier_confidence == Decimal("1.000")
     assert updated.ai_account_code == 520101
     assert updated.ai_confidence == Decimal("0.800")
-    assert updated.ai_model == AGENT_MODEL
+    assert updated.ai_model == CLASSIFIER_MODEL
 
 
 async def test_classify_records_a_history_match_once(session_factory, statement_doc, open_period, monkeypatch):

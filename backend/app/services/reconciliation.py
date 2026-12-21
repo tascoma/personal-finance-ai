@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.deps import PeriodDeps
-from app.agents.models import AGENT_MODEL, AgentError, get_model
+from app.agents.models import RECONCILIATION_MODEL, AgentError, get_model
 from app.agents.reconciliation import AccountGap, ReconciliationAnalysis, reconciliation_agent
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
@@ -647,7 +647,7 @@ async def analyze_gaps(db: AsyncSession, period: Period) -> ReconciliationAnalys
     try:
         result = await reconciliation_agent.run(
             prompt,
-            model=get_model(AGENT_MODEL),
+            model=get_model(RECONCILIATION_MODEL),
             deps=PeriodDeps(db=db, period_id=period.period_id),
         )
     except Exception as exc:

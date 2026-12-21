@@ -31,7 +31,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.agents.models import AGENT_MODEL, get_model
+from app.agents.models import SCHEMA_MAPPER_MODEL, get_model
 from app.agents.schema_mapper import ResolvedColumns, schema_mapper_agent
 from app.agents.statement import ExtractedTxn
 from app.services import mask, scrub
@@ -436,7 +436,7 @@ async def _to_transactions_async(
     logger.info("No deterministic column mapping for %s — asking the schema mapper", list(headers))
     prompt = mask.for_llm(_build_schema_prompt(headers, data_rows, redact_terms), aliases)
     resolved = mask.restore(
-        (await schema_mapper_agent.run(prompt, model=get_model(AGENT_MODEL))).output, aliases
+        (await schema_mapper_agent.run(prompt, model=get_model(SCHEMA_MAPPER_MODEL))).output, aliases
     )
     mapping = _mapping_from_agent(resolved, headers)
     logger.info("Schema mapper resolved %s (%s)", mapping, resolved.reason)

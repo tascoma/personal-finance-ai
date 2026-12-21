@@ -12,13 +12,15 @@ from pydantic_ai.models.test import TestModel
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.classifier import TxnInput, classifier_agent
-from app.agents.models import AGENT_MODEL
+from app.agents.models import CLASSIFIER_MODEL
 from app.models.account import Account
 from app.models.document import Document
 from app.models.raw_transaction import RawTransaction
 from app.services import history as history_service
 from app.services import period as period_service
 from evals import classifier as eval_classifier
+from evals import models as catalog
+from evals import run as run_module
 from evals.build import AnswerKey, ClassifierInputs, classifier_cases
 from evals.classifier import ClassifierRun, Counts, Suggestion, classify_month, misses, score
 
@@ -212,7 +214,7 @@ async def test_classify_month_returns_suggestions_keyed_by_id():
 
     with classifier_agent.override(model=FunctionModel(reply)):
         run = await classify_month(
-            _inputs([_txn("aaaa1111"), _txn("bbbb2222")]), AGENT_MODEL, asyncio.Semaphore(4)
+            _inputs([_txn("aaaa1111"), _txn("bbbb2222")]), CLASSIFIER_MODEL, asyncio.Semaphore(4)
         )
 
     assert run.suggestions == {
@@ -228,7 +230,7 @@ async def test_classify_month_counts_a_failed_batch_instead_of_raising():
         raise RuntimeError("provider down")
 
     with classifier_agent.override(model=FunctionModel(reply)):
-        run = await classify_month(_inputs([_txn("aaaa1111")]), AGENT_MODEL, asyncio.Semaphore(4))
+        run = await classify_month(_inputs([_txn("aaaa1111")]), CLASSIFIER_MODEL, asyncio.Semaphore(4))
 
     assert run.failed_batches == 1
     assert run.suggestions == {}
@@ -297,3 +299,64 @@ def test_misses_lists_wrong_rows_with_scrubbed_description():
     assert by_desc["WRONG SHOP"]["by"] == "model"
     assert by_desc["NONE SHOP"]["got"] is None  # no suggestion
     assert by_desc["BAD SHOP"]["got"] == 999999
+
+
+# ── the sweep: catalog, approval and the pick ─────────────────────────────────
+
+
+def test_every_catalog_model_is_from_an_approved_provider():
+    assert {c.provider for c in catalog.CATALOG} <= catalog.APPROVED_PROVIDERS
+    catalog.check_approved([c.name for c in catalog.CATALOG])
+
+
+def test_a_model_from_an_unapproved_provider_is_refused():
+    with pytest.raises(SystemExit, match="isn't an approved provider"):
+        catalog.check_approved(["gateway/groq:llama-4"])
+
+
+def test_cost_uses_the_catalog_price_per_million_tokens():
+    name = catalog.CATALOG[0].name
+    c = catalog.CATALOG[0]
+    assert catalog.cost(name, 1_000_000, 2_000_000) == c.input_per_m + 2 * c.output_per_m
+    assert catalog.cost("gateway/anthropic:not-in-catalog", 1, 1) is None
+
+
+def _row(model, passes, cost, failed=0):
+    return (model, Counts(), cost, 0.0, failed, passes)
+
+
+def test_pick_is_the_cheapest_model_within_noise_of_the_best():
+    summary = [
+        _row("best", [0.70, 0.72, 0.68], 1.00),
+        _row("close-and-cheap", [0.69, 0.66, 0.70], 0.10),
+        _row("cheaper-but-worse", [0.55, 0.56, 0.54], 0.01),
+    ]
+    out = run_module.pick(summary)
+    assert "Pick: close-and-cheap" in out
+    assert "cheaper-but-worse (" not in out
+
+
+def test_a_model_with_failed_batches_never_meets_the_bar():
+    summary = [
+        _row("best", [0.70, 0.71], 1.00),
+        _row("cheap-but-flaky", [0.70, 0.71], 0.01, failed=1),
+    ]
+    assert "Pick: best" in run_module.pick(summary)
+
+
+def test_a_split_description_never_counts_as_confident():
+    """Production flags a description that history posted to several accounts, so the eval does."""
+    from app.services.history import History, PastClassification, _Group
+
+    def group(code: int) -> _Group:
+        row = PastClassification("BIG BOX", code, "x", 1, date(2025, 12, 1))
+        return _Group(key="big box", is_active=True, row=row)
+
+    inputs = _inputs([_txn("m_split", "BIG BOX"), _txn("m_plain", "CAFE")])
+    inputs.history = History([group(520101), group(520102)])
+    run = ClassifierRun(suggestions={"m_split": Suggestion(520101, 0.95), "m_plain": Suggestion(520101, 0.95)})
+
+    c = score(inputs, run, AnswerKey({"m_split": 520101, "m_plain": 520101}))
+
+    assert inputs.history.is_split(" Big  Box ")
+    assert (c.model_correct, c.confident, c.confident_correct) == (2, 1, 1)

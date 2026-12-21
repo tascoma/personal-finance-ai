@@ -30,7 +30,7 @@ from fastapi import BackgroundTasks
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.models import AGENT_MODEL, MODEL_CONCURRENCY, AgentError, get_model
+from app.agents.models import MODEL_CONCURRENCY, ROUTER_MODEL, AgentError, get_model
 from app.agents.reconciliation import ReconciliationAnalysis
 from app.agents.router import AccountChoice, DocumentDigest, DocumentPlan, RoutingPlan, router_agent
 from app.models.account import Account
@@ -368,7 +368,7 @@ async def ingest(
     try:
         prompt = mask.for_llm(_routing_prompt(digests, account_choices), ctx.aliases)
         plan: RoutingPlan = mask.restore(
-            (await router_agent.run(prompt, model=get_model(AGENT_MODEL))).output, ctx.aliases
+            (await router_agent.run(prompt, model=get_model(ROUTER_MODEL))).output, ctx.aliases
         )
     except Exception as exc:
         logger.exception("Router agent failed for period %s", period_id)

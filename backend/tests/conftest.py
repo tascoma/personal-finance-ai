@@ -92,7 +92,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     return fake
 
 
-# The modules that run an agent. Each calls `get_model(AGENT_MODEL)` before `agent.run`.
+# The modules that run an agent. Each calls `get_model(<AGENT>_MODEL)` before `agent.run`.
 AGENT_SERVICES = (classify, close, parse, reconciliation, statement_mapper)
 
 

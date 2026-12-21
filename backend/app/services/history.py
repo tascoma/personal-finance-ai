@@ -52,10 +52,17 @@ class History:
             for g in self._groups
             if g.is_active and len(accounts[g.key]) == 1
         }
+        # A description posted to several accounts, like one store that sells groceries, fuel
+        # and household goods. No model can tell which from the text, so a person decides.
+        self._split = {key for key, codes in accounts.items() if len(codes) > 1}
 
     def single_account(self, description: str) -> int | None:
         """The account a description was always posted to, or None if never or to several."""
         return self._single.get(normalize_description(description))
+
+    def is_split(self, description: str) -> bool:
+        """Whether a description was posted to more than one account before."""
+        return normalize_description(description) in self._split
 
     def search(self, merchant: str, limit: int = SEARCH_LIMIT) -> list[PastClassification]:
         """Active-account postings whose description contains `merchant`, newest first."""
