@@ -47,6 +47,43 @@ def restore(value: Any, aliases: Aliases) -> Any:
     return _walk(value, lambda s: pattern.sub(lambda m: to_name[m.group()], s))
 
 
+class StreamRestorer:
+    """`restore` for text that arrives in pieces, where an alias can be split across two.
+
+    `feed` returns what can be shown so far and holds back an ending that may still turn out
+    to be an alias; `flush` returns the rest.
+    """
+
+    def __init__(self, aliases: Aliases) -> None:
+        self._aliases = aliases
+        self._names = {alias for _, alias in aliases}
+        self._raw = ""
+        self._sent = 0  # characters of the restored text already returned
+
+    def feed(self, text: str) -> str:
+        self._raw += text
+        return self._take(self._settled())
+
+    def flush(self) -> str:
+        return self._take(len(self._raw))
+
+    def _settled(self) -> int:
+        """Where the ending that could be the start of an alias begins, or a whole alias:
+        whether "Bank A" is one depends on the next character."""
+        longest = max(map(len, self._names), default=0)
+        for start in range(max(0, len(self._raw) - longest), len(self._raw)):
+            if start and re.match(r"\w", self._raw[start - 1]):
+                continue
+            if any(alias.startswith(self._raw[start:]) for alias in self._names):
+                return start
+        return len(self._raw)
+
+    def _take(self, end: int) -> str:
+        shown = restore(self._raw[:end], self._aliases)
+        new, self._sent = shown[self._sent :], len(shown)
+        return new
+
+
 # ── patterns ────────────────────────────────────────────────────────────────
 
 

@@ -10,6 +10,7 @@ import PeriodsListPage from './pages/PeriodsListPage'
 import PeriodDetailPage from './pages/PeriodDetailPage'
 import CloseWizardPage from './pages/CloseWizardPage'
 import LoginPage from './pages/LoginPage'
+import Assistant from './components/assistant/Assistant'
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { token, isLoading } = useAuth()
@@ -24,6 +25,7 @@ function ToClose() {
 }
 
 export default function App() {
+  const { token } = useAuth()
   return (
     <ErrorBoundary>
       <Routes>
@@ -42,6 +44,7 @@ export default function App() {
         <Route path="/periods/:periodId/reconcile" element={<ToClose />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      {token && <Assistant />}
     </ErrorBoundary>
   )
 }

@@ -13,6 +13,7 @@ from app.core.tracing import flush_tracing, is_health_check, setup_tracing
 from app.databases.session import engine
 from app.routes import (
     accounts,
+    chat,
     close,
     dashboard,
     device_tokens,
@@ -77,6 +78,7 @@ api.include_router(journal.router)
 api.include_router(reconciliation.router)
 api.include_router(close.router)
 api.include_router(search.router)
+api.include_router(chat.router)
 app.include_router(api)
 
 

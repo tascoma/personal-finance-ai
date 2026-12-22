@@ -13,7 +13,7 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Aliases](completed/aliases.md) | Done (on prod 2026-12-21) |
 | [Source accounts and transfers](completed/source-accounts-and-transfers.md) | Done (on prod 2026-12-21) |
 | [Agent evals](agent-evals.md) | In progress (steps 0–2 and the router eval done; extractor evals next) |
-| [Assistant](assistant.md) | Planned |
+| [Assistant](assistant.md) | In progress (steps 1–3, chat, panel and read tools, built; forecast next) |
 | [Plaid](plaid.md) | Planned (production access to decide) |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work. When a plan is done, move it to [`completed/`](completed/) in that pull request and point its links there.
@@ -130,11 +130,11 @@ Not scheduled.
 - [ ] First parse on prod (December) reaches OpenAI for the classifier
 
 **Assistant** ([plan](assistant.md)), after agent evals step 2
-- [ ] 1. Chat plumbing: tables, service, streaming routes
-- [ ] 2. Floating button and chat panel
-- [ ] 3. Read tools and `answer-from-the-books` skill
+- [x] 1. Chat plumbing: tables, service, streaming routes
+- [x] 2. Floating button and chat panel
+- [x] 3. Read tools and `answer-from-the-books` skill
 - [ ] 4. Forecast service, tools and skill
-- [ ] 5. Writes with approval, `chart-of-accounts` skill
+- [ ] 5. Writes with approval (approval cards and `create_account` built; `update_account` and `recategorize_transaction` left)
 - [ ] 6. Chat eval and model choice
 
 **Plaid** ([plan](plaid.md))

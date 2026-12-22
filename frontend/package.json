@@ -26,7 +26,9 @@
     "react": "^18.3.1",
     "react-chartjs-2": "^5.2.0",
     "react-dom": "^18.3.1",
-    "react-router": "^7.18.8"
+    "react-markdown": "^10.1.0",
+    "react-router": "^7.18.8",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^8.0.0",

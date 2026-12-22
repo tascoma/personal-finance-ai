@@ -50,6 +50,7 @@ from app.dependencies.db import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
 from app.services import (  # noqa: E402
+    chat,
     classify,
     parse,
     reconciliation,
@@ -93,7 +94,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
 
 
 # The modules that run an agent. Each calls `get_model(<AGENT>_MODEL)` before `agent.run`.
-AGENT_SERVICES = (classify, close, parse, reconciliation, statement_mapper)
+AGENT_SERVICES = (chat, classify, close, parse, reconciliation, statement_mapper)
 
 
 @pytest.fixture(autouse=True)

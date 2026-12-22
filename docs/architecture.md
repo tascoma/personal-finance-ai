@@ -39,7 +39,7 @@ Layering is strict and one-directional: **routes → workflows → services → 
 The patterns behind it, written to be reused in other repos, are in
 [backend.md](backend.md) and [agents.md](agents.md).
 
-- `routes/` — one `APIRouter` per resource (`accounts`, `close`, `dashboard`,
+- `routes/` — one `APIRouter` per resource (`accounts`, `chat`, `close`, `dashboard`,
   `device_tokens`, `documents`, `health`, `journal`, `ledger`, `periods`,
   `reconciliation`, `search`, `statements`, `terms`, `transactions`). Routes only translate HTTP ↔ Pydantic schemas
   and map `AuthError`/`AgentError` to status codes — no business logic.
@@ -54,11 +54,11 @@ The patterns behind it, written to be reused in other repos, are in
   the new `CloseState`.
 - `models/` — SQLAlchemy 2.0 ORM classes: `Account`, `Period`, `Document`,
   `RawTransaction`, `JournalEntry`/`JournalLine`, `StatedBalance`,
-  `Reconciliation`, `Term`, `DeviceToken`.
+  `Reconciliation`, `Term`, `DeviceToken`, `ChatSession`/`ChatMessage`.
 - `schemas/` — Pydantic v2 request/response models. Never merged with `models/`.
 - `dependencies/` — `Depends()` factories: `db.py` (`DbSession`), `auth.py`
   (`CurrentUserId`), `period.py` (`ExistingPeriod`, a 404 for an unknown period;
-  `OpenPeriod`, a 400 for a closed one).
+  `OpenPeriod`, a 400 for a closed one), `chat.py` (`ExistingChat`).
 - `core/` — laid out like `~/Projects/webapp`: `config.py` (env-driven
   `Settings`), `logging.py` (`setup_logging()`, called when `main.py` loads),
   `tracing.py` (Logfire), `client.py` (which app sent the request),
@@ -122,6 +122,9 @@ ever opened up, or it's an IDOR waiting to happen.
 - **`terms`** — private names and account numbers removed from every prompt
   (see "Scrubbing" below). Numbers are stored as digits; card numbers are
   refused.
+- **`chat_sessions` / `chat_messages`** — the assistant's chats. A session keeps
+  the agent's whole pydantic-ai conversation as JSON, reloaded each turn; the
+  messages are what the user sees. Deleting a session deletes its messages.
 - **`device_tokens`** — APNs push registration. Users live in Supabase Auth,
   not in this schema.
 
@@ -143,7 +146,7 @@ transactions → journal entries/lines → stated balances → reconciliation); 
 
 Each agent module declares only a plain `Agent(name=..., output_type=...,
 instructions=...)` named `<name>_agent`, plus deps, toolsets and skills for
-the two agents that use them, classifier and reconciliation (conventions in
+the agents that use them: classifier, reconciliation and chat (conventions in
 `docs/agents.md`).
 Services build the prompt and call `agent.run(prompt,
 model=get_model(AGENT_MODEL))` themselves (the router, which only the close
@@ -197,6 +200,21 @@ Flow, run by `close.ingest` in `workflows/close.py`:
    it's proposed as a market adjustment in `CloseState.market_review`, and
    `POST /close/market-adjustments` posts only the accounts the user approves.
    Nothing an agent produces is posted without the user's approval.
+
+The **`chat`** agent (the assistant, `docs/plans/assistant.md`) is separate from
+this flow. `services/chat.py` streams one turn at a time and
+`POST /api/chat/sessions/{id}/messages` sends it as server-sent events:
+`delta`s and `tool`s (the lookup it's making), then `done` with the saved turn,
+or `error`, in which case nothing is saved. `chat_errors.py` turns a failed run
+into a message for the user. Its read tools (`app/tools/books.py`)
+return small results from `services/books.py`, which takes its figures from the
+same functions as the Statements page and scrubs and masks every text, and the
+`answer-from-the-books` skill says which tool answers what. With the `chart-of-accounts`
+skill it can propose a new account (`suggest_account` works out the code). Its one
+write, `create_account` (`app/tools/changes.py`), needs approval: the run pauses, the
+reply carries a card (`chat_messages.changes`), and `POST /api/chat/sessions/{id}/decisions`
+resumes the run. The change is committed with the reply, or not at all. Names with an alias
+are masked in the user's message too, and restored in the reply as it streams. A small `title` agent names each chat from its first message.
 
 Statements also fill in balances: a bank export's running balance on its last
 row in the period, and a mortgage statement's outstanding principal, are saved

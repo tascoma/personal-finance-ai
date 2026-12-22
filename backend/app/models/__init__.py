@@ -1,4 +1,5 @@
 from app.models.account import Account
+from app.models.chat import ChatMessage, ChatSession
 from app.models.device_token import DeviceToken
 from app.models.document import Document
 from app.models.journal import JournalEntry, JournalLine
@@ -19,4 +20,6 @@ __all__ = [
     "Reconciliation",
     "DeviceToken",
     "Term",
+    "ChatSession",
+    "ChatMessage",
 ]

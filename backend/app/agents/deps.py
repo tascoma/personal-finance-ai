@@ -6,6 +6,7 @@ tool touches belongs here, not in a tool's arguments.
 
 import uuid
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,15 @@ class PeriodDeps:
     db: AsyncSession
     # The period being worked on. Filter every query a tool makes by it.
     period_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class ChatDeps:
+    # The request's session, shared by sequential tools, as in `PeriodDeps`.
+    db: AsyncSession
+    # The month of the page the chat was opened on, if it's a month's page. The assistant
+    # answers about any month, so this only says what "this month" means.
+    page_month: date | None = None
 
 
 @dataclass(frozen=True)

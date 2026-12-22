@@ -13,6 +13,7 @@ const ICONS: Record<string, IconDef> = {
   statements: { path: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M8 13h8M8 17h5' },
   accounts:   { path: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2' },
   spark:      { path: 'M13 2L3 14h9l-1 8 10-12h-9z' },
+  chat:       { path: 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z' },
   check:      { path: 'M20 6L9 17l-5-5' },
   back:       { path: 'M19 12H5M12 19l-7-7 7-7' },
   arrowLeft:  { path: 'M19 12H5M11 18l-6-6 6-6' },

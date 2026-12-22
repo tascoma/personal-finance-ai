@@ -1,6 +1,6 @@
 # Assistant
 
-**Status:** planned. Nothing built yet.
+**Status:** in progress. Steps 1–3 (chat plumbing, the panel and the read tools) are built, and so is the approval flow of step 5, with `create_account`. Forecasting is next.
 
 ## Goal
 
@@ -19,23 +19,23 @@ One chat agent for the whole app, a button away on every page. Ask it about your
 - `routes/chat.py`: create, list, get and delete sessions; post a message and stream the reply as server-sent events.
 - `services/chat.py` runs the agent; `UsageLimits` caps each turn at 15 model requests, counted on top of what the chat has already used.
 - The whole streamed reply is saved, not only `result.output`.
-- **Differences from webapp:** no `user_id` on the tables (this app is single-user, like every other table here); no agent catalog or model picker (one agent; its model comes from the per-agent model map in [agent evals](agent-evals.md) step 2).
+- **Differences from webapp:** no `user_id` on the tables (this app is single-user, like every other table here); no attachments, and no route that replies without streaming; no agent catalog or model picker (one agent; its model comes from the per-agent model map in [agent evals](agent-evals.md) step 2).
 
 ### Tools: thin, by domain, calling existing services
 Each toolset is a `FunctionToolset` in `app/tools/`, following [agents.md](../agents.md). The services already exist; the tools describe them to the model.
 
 | Toolset | Tools (first cut) | Services |
 |---|---|---|
-| `accounts` | `list_accounts`, `find_account(name or code)`, `account_activity(code, months)` | `account`, `ledger` |
-| `reports` | `balance_sheet(as_of)`, `income_statement(from, to)`, `cash_flow(from, to)`, `net_worth_trend(months)`, `top_expenses(from, to)` | `statements`, `dashboard` |
-| `transactions` | `search_transactions(text, from, to, account)`, `period_transactions(period, status)` | `search`, `transaction` |
-| `periods` | `list_periods`, `close_status(period)` (the wizard's `CloseState`: step, what's blocking) | `period`, `workflows/close.get_state` |
+| `books` (built, `app/tools/books.py`) | `list_accounts`, `suggest_account(name, type, category)`, `list_periods`, `income_statement(from, to)`, `balance_sheet(as_of)`, `cash_flow(from, to)`, `where_net_income_went(from, to)`, `net_worth_trend(months)`, `account_activity(code, from, to)`, `search_transactions(from, to, text, code)`, `pending_transactions(month)`, `close_status(month)` | `books` (over `statements`, `account`, `period`), `workflows/close.get_state` |
 | `forecast` | `forecast_cash_flow(months)`, `recurring_items()`, `project_balance(account, date)` | new `services/forecast.py` |
-| `changes` (approval) | `create_account`, `update_account`, `recategorize_transaction` (staged or approved rows only) | `account`, `transaction` |
+| `changes` (approval, `app/tools/changes.py`) | `create_account` (built); `update_account`, `recategorize_transaction` (staged or approved rows only) | `account`, `transaction` |
 
+- **One `books` toolset for everything that reads,** instead of one per domain as first planned: the tools share one service and one session. `find_account` and `top_expenses` were dropped, because `list_accounts` and `income_statement` already return what they would.
+- **`suggest_account` works out a new account but creates nothing.** Code picks the free code beside the category's other accounts, the normal balance, and refuses a name already in the chart. `create_account` then proposes it.
 - **Arguments are typed and limited** (`Annotated[int, Field(ge=100000, le=999999)]` for account codes, dates as `date`), so a bad call is a retry, not a bad query.
 - **Results are small.** Tools return summaries and the top N rows with a count of the rest, never a whole ledger, to keep turns cheap.
-- **The toolsets share the request's session, so they are `sequential=True`.** Deps are `ChatDeps(db, page_period_id)`.
+- **The toolsets share the request's session, so they are `sequential=True`.** Deps are `ChatDeps(db, page_month)`.
+- **Tools take months (`2026-10`), not period ids,** and every range result says which of its months are still open or missing.
 
 ### Forecasting is code, explained by the model
 `services/forecast.py` is deterministic and tested: recurring items found from posted history (same merchant and account, monthly, similar amount), variable spending as the trailing average per expense account, and a month-by-month projection of cash and of any account you ask about. The model calls it, explains the result, and labels it an estimate with its assumptions. It never works out projections itself (webapp's financial advisor learned the same lesson).
@@ -46,18 +46,27 @@ Write tools are registered with `requires_approval=True`. The run ends with a `D
 - **Never from chat:** posting or unposting journal entries, closing or reopening a period, deleting anything, market adjustments. Those stay in the close wizard, where their guards are.
 - **The service still validates.** An approved call goes through the same service function as the Accounts page, with the same checks (code ranges, type, duplicates).
 
+How it works:
+- **Checked twice.** `books.check_account` runs before the card is shown (so you're never asked to approve what can't be done) and again when the approved call runs.
+- **The card shows what will be written,** built by `services/changes.py` from the checked values with real names, not from the model's text.
+- **Approved change and reply are saved in one commit.** If the turn fails, neither is, and the card is still waiting.
+- **One turn at a time per chat** (a row lock), so two clicks on Approve run it once.
+- **Writing a message instead of answering counts as Deny,** and the model is told so.
+- Cards and their outcome are kept in `chat_messages.changes`.
+
 ### Skills for the how
 `app/skills/`: `answer-from-the-books` (which report answers which question, always cite the period and the numbers), `forecast` (call `recurring_items` then `forecast_cash_flow`, state assumptions, offer a what-if), `chart-of-accounts` (the numbering scheme, picking a type and normal balance, checking for a near-duplicate before proposing a new account).
 
 ### Privacy
-- Text from statements (descriptions, file names) goes through `scrub.for_llm` in the services the tools call, as everywhere else. Amounts, dates and account names are sent as they are.
-- What you type is sent as typed.
+- Text from statements (descriptions, file names) goes through `scrub.for_llm` in the services the tools call, as everywhere else. Amounts and dates are sent as they are, and account names with their aliases masked.
+- Bank and employer names with an alias are masked in everything the model gets, what you type included, and put back in the reply as it streams (`mask.StreamRestorer`). The saved conversation holds the aliases; the messages you see hold the names. Otherwise what you type is sent as typed.
 - Traces stay `include_content=False`. Chat history is stored only in this app's database.
 - Descriptions are data, not instructions; the instructions say so, and writes need approval anyway, so a crafted description can't change anything on its own.
 
 ### Frontend
-- `components/assistant/`: `AssistantButton` (fixed bottom-right, above the wizard's sticky action bar), `AssistantPanel` (messages, streaming text, tool activity as small "looked up …" lines, approval cards), opened state kept in a context so it survives navigation.
-- The panel sends the current route's period id with each message; the backend puts it in deps and the prompt.
+- `components/assistant/`: `Assistant` (the circle, fixed bottom-right and above the wizard's sticky action bar) and `AssistantPanel` (messages, streaming text; a "Reading the balance sheet…" line while a tool runs; approval cards come with step 5). `Assistant` is mounted once in `App`, beside the routes, so the chat survives navigation without a context.
+- The panel sends the browser's time zone with each message (`timezone`, built in step 1), so "today" is the user's date and not the server's UTC one.
+- The panel sends the current route's period id with each message; the backend puts it in deps and the prompt. A month that has since been deleted is ignored.
 - Past chats are listed in the panel; a new chat is one click.
 - iOS can use the same API later; not in this plan.
 
@@ -87,9 +96,9 @@ Each step is one PR, checked on staging before the next.
 
 ## Left to do
 
-- [ ] 1. Chat plumbing: tables, service, streaming routes
-- [ ] 2. Floating button and chat panel
-- [ ] 3. Read tools and `answer-from-the-books` skill
+- [x] 1. Chat plumbing: tables, service, streaming routes
+- [x] 2. Floating button and chat panel
+- [x] 3. Read tools and `answer-from-the-books` skill
 - [ ] 4. Forecast service, tools and skill
-- [ ] 5. Writes with approval, `chart-of-accounts` skill
+- [ ] 5. Writes with approval (built: approval cards, `create_account`, `chart-of-accounts` skill; left: `update_account`, `recategorize_transaction`)
 - [ ] 6. Chat eval and model choice

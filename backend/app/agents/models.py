@@ -31,6 +31,8 @@ PAYSTUB_MODEL = CLAUDE_HAIKU
 MORTGAGE_MODEL = CLAUDE_HAIKU
 SCHEMA_MAPPER_MODEL = CLAUDE_HAIKU
 RECONCILIATION_MODEL = CLAUDE_HAIKU
+CHAT_MODEL = CLAUDE_HAIKU  # until the chat eval picks one (assistant step 6)
+TITLE_MODEL = CLAUDE_HAIKU
 
 AGENT_MODELS = (
     CLASSIFIER_MODEL,
@@ -40,6 +42,8 @@ AGENT_MODELS = (
     MORTGAGE_MODEL,
     SCHEMA_MAPPER_MODEL,
     RECONCILIATION_MODEL,
+    CHAT_MODEL,
+    TITLE_MODEL,
 )
 
 # How many model calls one ingest or classify run has in flight at once, so a month of

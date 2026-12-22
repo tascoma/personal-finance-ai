@@ -178,7 +178,7 @@ async def list_periods_desc(db: AsyncSession) -> list[Period]:
 # ── core math ────────────────────────────────────────────────────────────────
 
 
-def _account_balance(acct: Account, debit: Decimal, credit: Decimal) -> Decimal:
+def account_balance(acct: Account, debit: Decimal, credit: Decimal) -> Decimal:
     """Signed balance using normal-balance convention (always non-negative for healthy books)."""
     if acct.normal_balance == "debit":
         return debit - credit
@@ -205,7 +205,7 @@ def _group_by_subcategory(
     by_sub: dict[str, StatementSection] = {}
     for code, (d, c) in totals.items():
         acct = accounts[code]
-        balance = _account_balance(acct, d, c)
+        balance = account_balance(acct, d, c)
         if balance == _ZERO:
             continue
         section = by_sub.setdefault(
@@ -398,7 +398,7 @@ async def compute_balance_sheet_pivot(db: AsyncSession) -> BalanceSheetPivot:
             acct = accounts.get(code)
             if acct is None:
                 continue
-            snap[code] = _account_balance(acct, running_d.get(code, _ZERO), running_c.get(code, _ZERO))
+            snap[code] = account_balance(acct, running_d.get(code, _ZERO), running_c.get(code, _ZERO))
         period_snapshots.append(snap)
 
     all_codes: set[int] = set()
@@ -564,6 +564,85 @@ async def _beginning_cash(
 def _is_working_capital_account(acct: Account) -> bool:
     # Credit cards are the only current operating liability in this chart of accounts.
     return acct.account_type == "Liability" and acct.sub_category == "Credit Cards"
+
+
+@dataclass
+class NetIncomeUse:
+    """One balance-sheet account's share of where net income went. Positive uses it: money
+    put into an asset, or a debt paid down. `from_cash` is the part that moved through cash; the
+    rest never did, like vested stock or an employer match."""
+
+    account: Account
+    amount: Decimal
+    from_cash: Decimal
+
+
+@dataclass
+class NetIncomeUses:
+    """net_income = saved + debt + cards + cash_change - equity_added + unexplained"""
+
+    net_income: Decimal
+    saved: list[NetIncomeUse]  # non-cash assets, without unrealized gains
+    debt: list[NetIncomeUse]
+    cards: list[NetIncomeUse]  # negative: more is owed than before
+    cash_change: Decimal
+    equity_added: Decimal
+    unexplained: Decimal  # zero unless an entry mixes market gains with something else
+
+
+async def compute_net_income_uses(db: AsyncSession, period_ids: list[UUID]) -> NetIncomeUses:
+    """Where the net income of these periods ended up on the balance sheet."""
+    accounts = await _load_accounts(db)
+    by_entry: dict[UUID, list[JournalLine]] = defaultdict(list)
+    for line in await _load_lines(db, period_ids, exclude_closing=True):
+        by_entry[line.entry_id].append(line)
+
+    net_income = cash_change = equity_added = _ZERO
+    total: dict[int, Decimal] = defaultdict(lambda: _ZERO)
+    from_cash: dict[int, Decimal] = defaultdict(lambda: _ZERO)
+    for lines in by_entry.values():
+        if any(ln.account_code in OCI_ACCOUNT_CODES for ln in lines):
+            # Market movement, which net income leaves out. Nothing was earned or moved.
+            if all(
+                ln.account_code in OCI_ACCOUNT_CODES
+                or accounts[ln.account_code].account_type not in ("Income", "Expense")
+                for ln in lines
+            ):
+                continue
+        has_cash = any(_is_cash_account(accounts[ln.account_code]) for ln in lines)
+        for ln in lines:
+            acct = accounts[ln.account_code]
+            change = ln.debit_amount - ln.credit_amount
+            if acct.account_type in ("Income", "Expense"):
+                if ln.account_code not in OCI_ACCOUNT_CODES:
+                    net_income -= change
+            elif acct.account_type == "Equity":
+                equity_added -= change
+            elif _is_cash_account(acct):
+                cash_change += change
+            elif acct.account_type in ("Asset", "Liability"):
+                total[ln.account_code] += change
+                if has_cash:
+                    from_cash[ln.account_code] += change
+
+    uses = [
+        NetIncomeUse(accounts[code], amount, from_cash[code])
+        for code, amount in sorted(total.items())
+        if amount or from_cash[code]
+    ]
+    return NetIncomeUses(
+        net_income=net_income,
+        saved=[u for u in uses if u.account.account_type == "Asset"],
+        debt=[
+            u
+            for u in uses
+            if u.account.account_type == "Liability" and not _is_working_capital_account(u.account)
+        ],
+        cards=[u for u in uses if _is_working_capital_account(u.account)],
+        cash_change=cash_change,
+        equity_added=equity_added,
+        unexplained=net_income + equity_added - cash_change - sum(total.values(), _ZERO),
+    )
 
 
 async def compute_cashflow(
