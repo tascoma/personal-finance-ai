@@ -10,15 +10,15 @@ One file per feature, written before the work starts. Each plan covers the goal,
 | [Document storage](completed/document-storage.md) | Done (staging upload and parse checked, 2026-12-19) |
 | [Supabase Auth](completed/supabase-auth.md) | Done (released to prod 2026-12-19) |
 | [Close workflow](completed/close-workflow.md) | Done (on prod 2026-12-20) |
-| [Aliases](aliases.md) | On staging (prod with the next release) |
+| [Aliases](completed/aliases.md) | Done (on prod 2026-12-21) |
+| [Source accounts and transfers](completed/source-accounts-and-transfers.md) | Done (on prod 2026-12-21) |
 | [Agent evals](agent-evals.md) | In progress (steps 0–2 and the router eval done; extractor evals next) |
-| [Source accounts and transfers](source-accounts-and-transfers.md) | In progress (steps 1–3 done, checked on local 2026-12-21; staging check next) |
 | [Assistant](assistant.md) | Planned |
 | [Plaid](plaid.md) | Planned (production access to decide) |
 
 Statuses are Backlog, Planned, Next, In progress, On staging and Done. Update the plan, this table and the checklist below in the same pull request as the work. When a plan is done, move it to [`completed/`](completed/) in that pull request and point its links there.
 
-Order now: the staging check of source accounts and transfers, then one prod release with it, aliases and agent evals so far. Then the extractor evals (agent evals step 3), then the assistant, whose model choice and eval (assistant step 6) reuse the harness and the per-agent model map. Plaid last, unless you decide early that production access is worth it: then apply to Plaid while the assistant is built, and do Plaid's sandbox steps whenever there's a gap.
+Order now: the extractor evals (agent evals step 3), then the assistant, whose model choice and eval (assistant step 6) reuse the harness and the per-agent model map. Plaid last, unless you decide early that production access is worth it: then apply to Plaid while the assistant is built, and do Plaid's sandbox steps whenever there's a gap.
 
 Earlier order: environments first, because storage and auth both need a staging project of their own. Storage comes before auth, which is the reverse of webapp's order, because prod is losing files today (see [document storage](completed/document-storage.md)).
 
@@ -112,21 +112,22 @@ Not scheduled.
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
 
-**Aliases** ([plan](aliases.md))
+**Aliases** ([plan](completed/aliases.md))
 - [x] 1–4. Alias terms, `mask.py`, the Accounts page, tests (#83)
 - [x] 5a. Aliases and the card rename on staging, eval with and without
-- [ ] 5b. Aliases and the card rename on prod
+- [x] 5b. Aliases and the card rename on prod
 
-**Source accounts and transfers** ([plan](source-accounts-and-transfers.md))
+**Source accounts and transfers** ([plan](completed/source-accounts-and-transfers.md))
 - [x] 1. Source accounts from the books (per-type lookup, account-type guard) (#87)
 - [x] 2. Transfer matching (paystub, mortgage, card payment against the bank) (#88)
 - [x] 3. Review: matched group and unmatch
 - [x] 4a. December checked on local (paystub fix: #89)
-- [ ] 4b. Checked on staging with an unedited bank export
-- [ ] HSA mapping moved to HSA – Investments on staging and prod
+- [x] 4b. Checked on staging with an unedited bank export
+- [x] HSA mapping moved to HSA – Investments on staging and prod
 
-**Next prod release**
-- [ ] Everything since the last one (#82 on): aliases, evals and Terra, source accounts, transfers, the paystub fix
+**Prod release 2026-12-21** (`22643e2`)
+- [x] Everything since the last one (#81–#90): aliases, evals and Terra, source accounts, transfers, the paystub fix
+- [ ] First parse on prod (December) reaches OpenAI for the classifier
 
 **Assistant** ([plan](assistant.md)), after agent evals step 2
 - [ ] 1. Chat plumbing: tables, service, streaming routes

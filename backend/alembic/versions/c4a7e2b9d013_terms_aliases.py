@@ -5,7 +5,7 @@ Revises: fa29f98b9ed4
 Create Date: 2026-12-21 12:00:00.000000
 
 A third kind of term: a name (an institution, the employer) with a stable alias
-the models see instead (docs/plans/aliases.md). The migration holds no values.
+the models see instead (docs/plans/completed/aliases.md). The migration holds no values.
 
 """
 from collections.abc import Sequence
