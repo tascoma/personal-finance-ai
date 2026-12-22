@@ -29,6 +29,7 @@ from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 
+import logfire
 from pydantic_evals import Dataset
 
 from app.agents.models import CLASSIFIER_MODEL, MODEL_CONCURRENCY, ROUTER_MODEL
@@ -45,6 +46,13 @@ OUT_DIR = Path(__file__).parent / "out"
 
 def _month(value: str) -> date:
     return datetime.strptime(value, "%Y-%m").date()
+
+
+def trace_agents_only() -> None:
+    """Trace agent runs as the app does, without pydantic_evals' own spans: those carry each
+    case's inputs, which hold raw rows, the private terms and the real names behind aliases."""
+    logfire.suppress_scopes("pydantic-evals")
+    setup_tracing(get_settings())
 
 
 SCREEN_MONTHS = 2
@@ -229,7 +237,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    setup_tracing(get_settings())
+    trace_agents_only()
     if args.models is None:
         models = [CLASSIFIER_MODEL if args.agent == "classifier" else ROUTER_MODEL]
     elif args.models == "catalog":
