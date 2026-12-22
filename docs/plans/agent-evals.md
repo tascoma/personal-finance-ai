@@ -143,7 +143,7 @@ Each step is one PR.
    - **The router's source-account rule was wrong for mortgages**: it said to match "the loan account", which would have booked principal against Mortgage Payable on both sides. The source account is the fixed side of every entry (the paying account for a mortgage); the prompt now says so, and `settle_mortgage_source` keeps a mortgage on an asset account.
    - **Sweep** (6 models × 11 months × 3, about $0.50): type right on every document for every model; all misses were blank accounts, never wrong ones. Gemini 3.5 Flash-Lite 100%, Gemini 3.1 Flash-Lite 97.6%, GPT-5.4 Mini 95.9%, GPT-6.1 Terra 92.7%, Haiku and GPT-6 Luna 89.4%. **The router stays on Haiku**: [source accounts and transfers](completed/source-accounts-and-transfers.md) takes the account from the books first, which leaves the router only new kinds of document.
    - **Paystubs, early (#89):** a one-off replay of the 11 posted paystubs, 3 times on Haiku, matches every posted row after a prompt fix. The extractor eval should start from it.
-   Extractor evals built 2026-12-21 (branch `feat/evals-extractors`), not run on a model yet:
+   Extractor evals built 2026-12-21 (branch `feat/evals-extractors`):
    - **`python -m evals.run paystub|mortgage|schema_mapper --originals <folder>`**, one case per document. `--dry-run` builds the cases and calls no model. Paystubs and mortgage statements go through `parse.prepare` and `parse.extract`, with only the model swapped.
    - **Cases:** 11 paystubs (347 rows), 7 mortgage statements (21 rows; February's has nothing posted, so no answer key), 22 exports (831 rows).
    - **A row is right when date, amount and account match.** The account is what today's `paystub_mapping` gives the posted label: HSA contributions moved accounts during the year, which isn't the model's doing.
@@ -151,7 +151,9 @@ Each step is one PR.
    - **A missed, invented or misread row, or a paystub that doesn't balance, rules a model out** in the pick, as a failed call does.
    - Not scored: the mortgage's `principal_balance` (nothing posted to check it against) and the PDF statement extractor (unused).
    - **Case inputs no longer go to Logfire.** `pydantic_evals` puts them on its trace spans; the classifier and router runs of 2026-12-21 sent theirs before this was fixed. Its spans are now suppressed, and agent runs are still traced without content.
-   - Left: the extractor baseline and sweep, and the month replay.
+   - **Haiku baseline** (1 pass, about 2 cents): paystubs 347 of 347 rows right, mortgages 21 of 21, no retries and no failures, $0.002 a month for both. **Both stay on Haiku, without a sweep**: it's already the cheapest model in the catalog and nothing can score higher.
+   - The schema mapper hasn't been run: production has never needed it on these layouts.
+   - Left: the month replay.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
 
@@ -171,6 +173,6 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
 - [x] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: merged 2026-12-21, GPT-6.1 Terra; staging card run classified with Terra, Walmart rows flagged; split threshold set to 90%. On prod 2026-12-21
-- [ ] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); extractor evals built, not run yet; replay left
+- [ ] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); extractor evals built, Haiku reads every paystub and mortgage row right (stays); replay left
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
