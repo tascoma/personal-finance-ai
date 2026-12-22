@@ -1,6 +1,6 @@
 # Agent evals
 
-**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 (model sweep) is in `main` and checked on staging, the classifier runs on GPT-6.1 Terra; step 3 has its router eval, and the extractor evals and month replay are left. All of it so far is on prod since 2026-12-21. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
+**Status:** in progress. Step 0 (keep the AI's suggestion) is on prod since 2026-12-20; step 1 (harness, Haiku baseline) is done; step 2 (model sweep) is in `main` and checked on staging, the classifier runs on GPT-6.1 Terra; step 3 (router and extractor evals, month replay) is built. Steps 0–2 and the router eval are on prod since 2026-12-21. Step 4 is next. Close step 0a, its prerequisite, is done. The [assistant](assistant.md) reuses the harness and the per-agent model map for its own eval. Checked against the local copy of prod on 2026-12-20.
 
 ## Goal
 
@@ -153,7 +153,20 @@ Each step is one PR.
    - **Case inputs no longer go to Logfire.** `pydantic_evals` puts them on its trace spans; the classifier and router runs of 2026-12-21 sent theirs before this was fixed. Its spans are now suppressed, and agent runs are still traced without content.
    - **Haiku baseline** (1 pass, about 2 cents): paystubs 347 of 347 rows right, mortgages 21 of 21, no retries and no failures, $0.002 a month for both. **Both stay on Haiku, without a sweep**: it's already the cheapest model in the catalog and nothing can score higher.
    - The schema mapper hasn't been run: production has never needed it on these layouts.
-   - Left: the month replay.
+   Month replay built 2026-12-21 (branch `feat/evals-replay`):
+   - **`python -m evals.run replay --originals <folder>`** runs production's own `close.ingest` on a past month: routing, extraction, transfer matching and classification. The latest 3 closed months by default, or `--months`.
+   - **Each month gets its own copy of the local database**, rewound to the day its documents were uploaded, so it can't see its own answers or later months. The database itself is only read, a non-local one is refused, and the copies are dropped at the end. Stop the dev server first: Postgres won't copy a database in use.
+   - **It takes no model options.** It runs the app as it is: run it on `main` and on the branch, and compare.
+   - **Baseline, September–November** (1 pass, $0.05 a month, 35 seconds):
+
+     | Month | Rows | Right | Wrong account | Of those, not flagged | Missed | Extra |
+     |---|---|---|---|---|---|---|
+     | 2026-09 | 98 | 90.8% | 9 | 0 | 0 | 1 |
+     | 2026-10 | 112 | 80.4% | 22 | 8 | 0 | 5 |
+     | 2026-11 | 106 | 86.8% | 14 | 9 | 0 | 3 |
+     | All | 316 | 85.8% | 45 | 17 | 0 | 9 |
+
+     Every document was routed and parsed, every paystub and mortgage row is right, and no row was missed. The wrong accounts are all bank and card rows, so the classifier is the target for step 4. "Extra" rows are in the files but were never posted. One pass doesn't show the run-to-run noise: run `main` more than once before judging a small difference.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
 
@@ -173,6 +186,6 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 - [x] 0. Keep the AI's suggestion (migration `fa29f98b9ed4`)
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
 - [x] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: merged 2026-12-21, GPT-6.1 Terra; staging card run classified with Terra, Walmart rows flagged; split threshold set to 90%. On prod 2026-12-21
-- [ ] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); extractor evals built, Haiku reads every paystub and mortgage row right (stays); replay left
+- [x] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); Haiku reads every paystub and mortgage row right (stays); replay baseline 85.8% of rows right, September–November
 - [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
 - [ ] 5. Reconciliation analyzer eval (optional)
