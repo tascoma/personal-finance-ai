@@ -18,7 +18,7 @@ from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.models.term import Term
-from app.services import books
+from app.services import books, dashboard
 from app.tools.books import books_toolset
 
 SEP, OCT, NOV, DEC = (date(2026, m, 1) for m in (9, 10, 11, 12))
@@ -171,6 +171,65 @@ async def test_where_net_income_went_adds_up_without_market_gains(db):
     )
 
 
+async def add_entry(db, month, *lines: tuple[int, str]):
+    """One entry; a positive amount is a debit."""
+    period = await books.period_for(db, month)
+    entry = JournalEntry(period_id=period.period_id, entry_date=month, description="x",
+                         source_type="adjusting")
+    db.add(entry)
+    await db.flush()
+    for code, amount in lines:
+        value = Decimal(amount)
+        db.add(JournalLine(entry_id=entry.entry_id, account_code=code,
+                           debit_amount=max(value, Decimal(0)), credit_amount=max(-value, Decimal(0))))
+    await db.flush()
+
+
+async def test_opening_balances_are_owned_not_saved(db):
+    before = await books.net_income_uses(db, SEP, OCT)
+    cash = await books.cash_flow(db, SEP, OCT)
+    await add_entry(db, SEP, (100101, "1000"), (110101, "9000"), (200101, "-400"), (300102, "-9600"))
+
+    after = await books.net_income_uses(db, SEP, OCT)
+    assert after.opening_balances_left_out and not before.opening_balances_left_out
+    assert (after.total_saved, after.cash_change, after.added_through_equity, after.unexplained) == (
+        before.total_saved, before.cash_change, 0, 0)
+
+    flow = await books.cash_flow(db, SEP, OCT)
+    assert (flow.beginning_cash, flow.net_change) == (Decimal("1000"), cash.net_change)
+    assert flow.ending_cash == cash.ending_cash + 1000
+    assert (flow.operating, flow.investing, flow.financing) == (
+        cash.operating, cash.investing, cash.financing)
+    later = await books.cash_flow(db, OCT, OCT)  # its beginning already has them
+    assert later.beginning_cash == Decimal("4000.00")
+
+    brokerage = await books.account_activity(db, 110101, SEP, OCT)
+    assert (brokerage.opening_balance, brokerage.total_change) == (Decimal("9000"), Decimal("500"))
+    assert [(m.change, m.balance) for m in brokerage.by_month] == [(0, 9000), (500, 9500)]
+    october = await books.account_activity(db, 110101, OCT, OCT)
+    assert (october.opening_balance, october.by_month[0].balance) == (0, Decimal("9500"))
+
+
+async def test_the_retirement_rate_is_the_dashboards(db):
+    for code, name, kind, sub, normal in (
+        (111102, "401(k)", "Asset", "Retirement & Tax-Advantaged Accounts", "debit"),
+        (400106, "Match", "Income", "Employer Benefits", "credit"),
+        (410103, "Unrealized", "Income", "Investment Income", "credit"),
+    ):
+        db.add(Account(account_code=code, account_name=name, account_type=kind, sub_category=sub,
+                       normal_balance=normal))
+    await add_entry(db, SEP, (111102, "50000"), (300102, "-50000"))  # opening
+    await add_entry(db, OCT, (111102, "600"), (100101, "-600"))
+    await add_entry(db, OCT, (111102, "250"), (400106, "-250"))  # match
+    await add_entry(db, OCT, (111102, "900"), (410103, "-900"))  # market
+    await add_entry(db, NOV, (111102, "70"), (100101, "-70"))  # still open
+    r = await books.retirement_savings(db, SEP, NOV)
+    assert (r.own_contributions, r.salary_and_bonus, r.employer_match) == (600, 6000, 250)
+    assert r.rate_percent == Decimal("10.0")
+    data = await dashboard.compute_dashboard(db)
+    assert (data.retirement_contributions, data.compensation_income) == (600, 6000)
+
+
 async def test_no_savings_rate_without_net_income(db):
     r = await books.net_income_uses(db, NOV, NOV)  # only a 9.00 dinner, on the card
     assert (r.net_income, r.saved_percent, r.unexplained) == (Decimal("-9.00"), None, 0)
@@ -314,6 +373,7 @@ async def test_the_agent_can_load_its_skills_and_call_every_tool(db):
         "balance_sheet": '{"as_of_month": "2026-10"}',
         "cash_flow": month,
         "where_net_income_went": month,
+        "retirement_savings_rate": month,
         "net_worth_trend": '{"months": 3}',
         "account_activity": month[:-1] + ', "account_code": 520103}',
         "search_transactions": month[:-1] + ', "text": "luna"}',

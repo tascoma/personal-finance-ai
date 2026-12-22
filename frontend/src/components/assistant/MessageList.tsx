@@ -23,6 +23,7 @@ const TOOL_LABELS: Record<string, string> = {
   balance_sheet: 'Reading the balance sheet…',
   cash_flow: 'Reading the cash flow…',
   where_net_income_went: 'Following your net income…',
+  retirement_savings_rate: 'Working out your savings rate…',
   net_worth_trend: 'Reading your net worth…',
   account_activity: 'Reading an account…',
   search_transactions: 'Searching transactions…',

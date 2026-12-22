@@ -15,13 +15,14 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
 from app.models.raw_transaction import RawTransaction
 from app.schemas.account import AccountCreate
 from app.services import account as account_service
-from app.services import mask, scrub, statements
+from app.services import dashboard, mask, scrub, statements
 from app.services import period as period_service
 from app.services import term as term_service
 
@@ -145,9 +146,22 @@ class NetIncomeReport:
     cash_change: Decimal
     added_through_equity: Decimal  # money recorded straight into equity, not income
     unexplained: Decimal
+    opening_balances_left_out: bool  # the range has the month the books started with them
     saved: list[Use]
     debt_paid_down: list[Line]
     cards: list[Line]  # negative: more is owed than before
+
+
+@dataclass(frozen=True)
+class RetirementReport:
+    """rate_percent = own_contributions / salary_and_bonus, as on the dashboard"""
+
+    months: Months  # open months are left out
+    rate_percent: Decimal | None
+    own_contributions: Decimal
+    salary_and_bonus: Decimal
+    employer_match: Decimal  # not in the rate
+    by_account: list[Line]
 
 
 @dataclass(frozen=True)
@@ -169,6 +183,7 @@ class ActivityMonth:
 class AccountActivity:
     account: AccountInfo
     months: Months
+    opening_balance: Decimal  # brought in when the books started; in balances, not in changes
     total_change: Decimal
     by_month: list[ActivityMonth]
 
@@ -433,7 +448,9 @@ async def balance_sheet(db: AsyncSession, as_of: date) -> BalanceReport:
 async def cash_flow(db: AsyncSession, first: date, last: date) -> CashFlowReport:
     months, periods = await _months(db, first, last)
     private = await _private(db)
-    report = await statements.compute_cashflow(db, [p.period_id for p in periods], "")
+    report = await statements.compute_cashflow(
+        db, [p.period_id for p in periods], "", opening_as_beginning=True
+    )
     return CashFlowReport(
         months=months,
         beginning_cash=report.beginning_cash,
@@ -490,9 +507,31 @@ async def net_income_uses(db: AsyncSession, first: date, last: date) -> NetIncom
         cash_change=found.cash_change,
         added_through_equity=found.equity_added,
         unexplained=found.unexplained,
+        opening_balances_left_out=found.has_opening_balances,
         saved=uses(found.saved),
         debt_paid_down=lines(found.debt),
         cards=lines(found.cards),
+    )
+
+
+async def retirement_savings(db: AsyncSession, first: date, last: date) -> RetirementReport:
+    """The dashboard's Retirement Savings Rate, over closed months only, as there."""
+    months, periods = await _months(db, first, last)
+    private = await _private(db)
+    found = await dashboard.retirement_savings(
+        db, [p.period_id for p in periods if p.status == "closed"]
+    )
+    pay = found.salary_and_bonus
+    return RetirementReport(
+        months=months,
+        rate_percent=round(100 * found.total / pay, 1) if pay > 0 else None,
+        own_contributions=found.total,
+        salary_and_bonus=pay,
+        employer_match=found.employer_match,
+        by_account=[
+            Line(a.account_code, private.name(a.account_name), amount)
+            for a, amount in found.contributions
+        ],
     )
 
 
@@ -518,34 +557,42 @@ async def account_activity(
     private = await _private(db)
     # Closing entries empty the income and expense accounts, which would hide the month.
     is_temporary = account.account_type in ("Income", "Expense")
+    opening_entries = select(JournalLine.entry_id).where(
+        JournalLine.account_code == get_settings().opening_balance_equity_account_code
+    )
+    is_opening = JournalEntry.is_closing.is_(False) & JournalEntry.entry_id.in_(opening_entries)
     query = (
         select(
             Period.period_start,
+            is_opening,
             func.sum(JournalLine.debit_amount),
             func.sum(JournalLine.credit_amount),
         )
         .join(JournalEntry, JournalEntry.entry_id == JournalLine.entry_id)
         .join(Period, Period.period_id == JournalEntry.period_id)
         .where(JournalLine.account_code == code, Period.period_start <= last)
-        .group_by(Period.period_start)
+        .group_by(Period.period_start, is_opening)
     )
     if is_temporary:
         query = query.where(JournalEntry.is_closing.is_(False))
-    changes = {
-        start: statements.account_balance(account, debit, credit)
-        for start, debit, credit in (await db.execute(query)).all()
-    }
-    balance = sum((c for start, c in changes.items() if start < first), _ZERO)
+    changes: dict[date, Decimal] = {}
+    opening: dict[date, Decimal] = {}
+    for start, opens, debit, credit in (await db.execute(query)).all():
+        (opening if opens else changes)[start] = statements.account_balance(account, debit, credit)
+    balance = sum(
+        (c for part in (changes, opening) for start, c in part.items() if start < first), _ZERO
+    )
     by_month = []
     for period in periods:
         change = changes.get(period.period_start, _ZERO)
-        balance += change
+        balance += change + opening.get(period.period_start, _ZERO)
         by_month.append(
             ActivityMonth(_label(period.period_start), change, None if is_temporary else balance)
         )
     return AccountActivity(
         account=private.info(account),
         months=months,
+        opening_balance=sum((c for start, c in opening.items() if start >= first), _ZERO),
         total_change=sum((m.change for m in by_month), _ZERO),
         by_month=by_month,
     )

@@ -8,6 +8,7 @@ Every monetary field on the chart dataclasses below is `Decimal`, matching the
 
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -22,7 +23,7 @@ from app.models.period import Period
 from app.schemas import api_responses as schemas
 from app.schemas.period import PeriodRead
 from app.services.period import get_current_open_period
-from app.services.statements import OCI_ACCOUNT_CODES
+from app.services.statements import OCI_ACCOUNT_CODES, load_entries
 
 
 @dataclass
@@ -230,7 +231,57 @@ def _sum_by_type(
 # sub_category (Travel, Entertainment, Hobbies, Electronics).
 _LIFESTYLE_EXTRA_CODES = {520102, 520103}
 _RETIREMENT_CODES = frozenset({111101, 111102, 111103})
+_COMPENSATION_CODES = frozenset({400101, 400102})  # salary and bonus
+_EMPLOYER_MATCH_CODE = 400106
 _REAL_ESTATE_SUBCATS = frozenset({"Real Estate"})
+
+
+def _contributions_by_account(
+    entries: Iterable[list[JournalLine]], accounts: dict[int, Account], cash_codes: set[int]
+) -> dict[int, Decimal]:
+    """What was put into each retirement account from cash or a paycheck. Opening balances
+    (against equity), market gains and the employer match (neither touches cash) don't count."""
+    out: dict[int, Decimal] = defaultdict(lambda: _ZERO)
+    for lines in entries:
+        if not any(ln.account_code in cash_codes for ln in lines):
+            continue
+        if any((a := accounts.get(ln.account_code)) and a.account_type == "Equity" for ln in lines):
+            continue
+        for ln in lines:
+            if ln.account_code in _RETIREMENT_CODES:
+                out[ln.account_code] += ln.debit_amount - ln.credit_amount
+    return out
+
+
+@dataclass
+class RetirementSavings:
+    contributions: list[tuple[Account, Decimal]]
+    total: Decimal
+    salary_and_bonus: Decimal
+    employer_match: Decimal
+
+
+async def retirement_savings(db: AsyncSession, period_ids: list[uuid.UUID]) -> RetirementSavings:
+    """The parts of the dashboard's Retirement Savings Rate: total / salary_and_bonus."""
+    accounts = {a.account_code: a for a in await db.scalars(select(Account))}
+    entries = await load_entries(db, period_ids)
+    cash_codes = {
+        c for c, a in accounts.items() if a.account_type == "Asset" and "cash" in a.sub_category.lower()
+    }
+    by_account = _contributions_by_account(entries, accounts, cash_codes)
+
+    def income(codes: Iterable[int]) -> Decimal:
+        return sum(
+            (ln.credit_amount - ln.debit_amount for e in entries for ln in e if ln.account_code in codes),
+            _ZERO,
+        )
+
+    return RetirementSavings(
+        contributions=[(accounts[c], amount) for c, amount in sorted(by_account.items())],
+        total=sum(by_account.values(), _ZERO),
+        salary_and_bonus=income(_COMPENSATION_CODES),
+        employer_match=income({_EMPLOYER_MATCH_CODE}),
+    )
 
 
 def _is_lifestyle(acct: Account) -> bool:
@@ -523,18 +574,12 @@ async def compute_dashboard(
 
     # Retirement contributions: only count changes from cash-touching entries so
     # investment value adjustments (which post against Income/Equity, not cash) are excluded.
-    retirement_contributions = _ZERO
-    for entry_lines in lines_operating_by_entry.values():
-        if not any(ln.account_code in cash_codes for ln in entry_lines):
-            continue
-        if any(accounts.get(ln.account_code) and accounts[ln.account_code].account_type == "Equity" for ln in entry_lines):
-            continue
-        for ln in entry_lines:
-            if ln.account_code in _RETIREMENT_CODES:
-                retirement_contributions += ln.debit_amount - ln.credit_amount
-    _compensation_codes = {400101, 400102}
+    retirement_contributions = sum(
+        _contributions_by_account(lines_operating_by_entry.values(), accounts, cash_codes).values(),
+        _ZERO,
+    )
     compensation_income = sum(
-        (ln.credit_amount - ln.debit_amount for ln in lines_operating if ln.account_code in _compensation_codes),
+        (ln.credit_amount - ln.debit_amount for ln in lines_operating if ln.account_code in _COMPENSATION_CODES),
         _ZERO,
     )
 
@@ -556,14 +601,9 @@ async def compute_dashboard(
         for line, pid, entry_id, is_closing, _source_type in all_rows:
             if pid in ytd_period_ids and not is_closing:
                 ytd_lines_by_entry[entry_id].append(line)
-        for entry_lines in ytd_lines_by_entry.values():
-            if not any(ln.account_code in cash_codes for ln in entry_lines):
-                continue
-            if any(accounts.get(ln.account_code) and accounts[ln.account_code].account_type == "Equity" for ln in entry_lines):
-                continue
-            for ln in entry_lines:
-                if ln.account_code in _RETIREMENT_CODES:
-                    ytd_contribs_by_code[ln.account_code] += ln.debit_amount - ln.credit_amount
+        ytd_contribs_by_code = _contributions_by_account(
+            ytd_lines_by_entry.values(), accounts, cash_codes
+        )
     ytd_retirement_contributions = [
         RetirementContributionPoint(
             account_code=code,

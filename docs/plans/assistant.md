@@ -26,7 +26,7 @@ Each toolset is a `FunctionToolset` in `app/tools/`, following [agents.md](../ag
 
 | Toolset | Tools (first cut) | Services |
 |---|---|---|
-| `books` (built, `app/tools/books.py`) | `list_accounts`, `suggest_account(name, type, category)`, `list_periods`, `income_statement(from, to)`, `balance_sheet(as_of)`, `cash_flow(from, to)`, `where_net_income_went(from, to)`, `net_worth_trend(months)`, `account_activity(code, from, to)`, `search_transactions(from, to, text, code)`, `pending_transactions(month)`, `close_status(month)` | `books` (over `statements`, `account`, `period`), `workflows/close.get_state` |
+| `books` (built, `app/tools/books.py`) | `list_accounts`, `suggest_account(name, type, category)`, `list_periods`, `income_statement(from, to)`, `balance_sheet(as_of)`, `cash_flow(from, to)`, `where_net_income_went(from, to)`, `retirement_savings_rate(from, to)`, `net_worth_trend(months)`, `account_activity(code, from, to)`, `search_transactions(from, to, text, code)`, `pending_transactions(month)`, `close_status(month)` | `books` (over `statements`, `account`, `period`), `workflows/close.get_state` |
 | `forecast` | `forecast_cash_flow(months)`, `recurring_items()`, `project_balance(account, date)` | new `services/forecast.py` |
 | `changes` (approval, `app/tools/changes.py`) | `create_account` (built); `update_account`, `recategorize_transaction` (staged or approved rows only) | `account`, `transaction` |
 
