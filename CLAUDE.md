@@ -48,5 +48,6 @@ Invoke these for step-by-step procedures. Each skill lives in `.claude/skills/<n
 | `/add-tests` | Set up the pytest suite and write tests for a route module |
 | `/test-frontend` | Set up Vitest + React Testing Library and write frontend tests |
 | `/test-agent` | Test Pydantic-AI agents in isolation by stubbing the model |
+| `/improve-agents` | Find a pattern in the agents' mistakes, fix it, and prove the fix on held-out months |
 | `/setup-ci` | Add GitHub Actions for CI and auto-deploy to Render |
 | `/sync-skills` | Sync this repo's skills with the upstream template |

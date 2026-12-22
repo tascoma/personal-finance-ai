@@ -168,6 +168,9 @@ Each step is one PR.
 
      Every document was routed and parsed, every paystub and mortgage row is right, and no row was missed. The wrong accounts are all bank and card rows, so the classifier is the target for step 4. "Extra" rows are in the files but were never posted. One pass doesn't show the run-to-run noise: run `main` more than once before judging a small difference.
 4. **`improve-agents` skill.** Miss grouping, tool-usage counts from Logfire, the held-out and regression checks, and the PR with before/after. The first run's target is the classifier (close step 5b).
+   Built 2026-12-21 (branch `feat/improve-agents-skill`): the skill, `python -m evals.compare` (what a change fixed and broke, held-out months apart), and [agent-attempts.md](../agent-attempts.md), the log of what was tried.
+   - **First attempt dropped:** flagging split merchants by name rather than by full description caught nothing on January–August.
+   - Left: a first fix that proves itself, and one that's structural.
 5. **Reconciliation analyzer (optional).** Replay months with your hand-made adjusting entries removed and check that the analyzer names the same account and cause.
 
 ## How we'll know it works
@@ -187,5 +190,5 @@ Both are in the backlog. If both are picked up: close 0a (scrubbing) comes first
 - [x] 1. Harness and classifier eval (baseline: 61.7% on model rows, 76.5% overall)
 - [x] 2. Classifier model sweep (cheapest that meets the best), per-agent model map: merged 2026-12-21, GPT-6.1 Terra; staging card run classified with Terra, Walmart rows flagged; split threshold set to 90%. On prod 2026-12-21
 - [x] 3. Router and extractor evals, month replay: router eval built and swept (Haiku stays); Haiku reads every paystub and mortgage row right (stays); replay baseline 85.8% of rows right, September–November
-- [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools)
+- [ ] 4. `improve-agents` skill (edit, add, delete agents, skills, tools): skill and compare tool built, first attempt dropped; a proven fix is left
 - [ ] 5. Reconciliation analyzer eval (optional)
