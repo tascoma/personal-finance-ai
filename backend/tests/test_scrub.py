@@ -487,8 +487,24 @@ def test_p2p_rule_skips_rail_protocol_words_to_find_the_name():
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Zelle JANE DOE 555-123-4567", "Zelle [NAME] [PHONE]"),
+        ("ZELLE PAYMENT TO JANE Q. O'DOE-SMITH", "ZELLE PAYMENT TO [NAME]"),
+        ("DEBIT VENMO  JANE DOE NY CNP TX 327676", "DEBIT VENMO [NAME] CNP TX 327676"),
+        ("ZELLE FROM JANE", "ZELLE FROM [NAME]"),
+    ],
+)
+def test_p2p_names_in_capitals_are_redacted(text, expected):
+    assert scrubbed_description(text) == expected
+
+
+@pytest.mark.parametrize(
     "text",
     [
+        "PAYPAL *SPOTIFY USA 402935",  # mostly shops, which the classifier needs
+        "ZELLE TRANSFER CONF# T0ZK12",
+        "VENMO PAYMENT 123456 WEB",
         "VENMO CASHOUT 1047963703820",  # CASHOUT is a keyword, and no name follows
         "XX3178 MT DDA DEBIT APPLE CASH SENT 1INFINITELOOP CA VP2P1850 017405",
     ],
