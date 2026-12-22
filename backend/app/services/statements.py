@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalLine
 from app.models.period import Period
@@ -588,19 +589,34 @@ class NetIncomeUses:
     cash_change: Decimal
     equity_added: Decimal
     unexplained: Decimal  # zero unless an entry mixes market gains with something else
+    has_opening_balances: bool  # they were left out: owned already, not saved
+
+
+def is_opening_entry(lines: Iterable[JournalLine]) -> bool:
+    """Whether a (non-closing) entry brings starting balances into the books."""
+    code = get_settings().opening_balance_equity_account_code
+    return any(ln.account_code == code for ln in lines)
+
+
+async def load_entries(db: AsyncSession, period_ids: list[UUID]) -> list[list[JournalLine]]:
+    """The lines of these periods, one list per entry, without closing entries."""
+    by_entry: dict[UUID, list[JournalLine]] = defaultdict(list)
+    for line in await _load_lines(db, period_ids, exclude_closing=True):
+        by_entry[line.entry_id].append(line)
+    return list(by_entry.values())
 
 
 async def compute_net_income_uses(db: AsyncSession, period_ids: list[UUID]) -> NetIncomeUses:
     """Where the net income of these periods ended up on the balance sheet."""
     accounts = await _load_accounts(db)
-    by_entry: dict[UUID, list[JournalLine]] = defaultdict(list)
-    for line in await _load_lines(db, period_ids, exclude_closing=True):
-        by_entry[line.entry_id].append(line)
-
     net_income = cash_change = equity_added = _ZERO
+    has_opening = False
     total: dict[int, Decimal] = defaultdict(lambda: _ZERO)
     from_cash: dict[int, Decimal] = defaultdict(lambda: _ZERO)
-    for lines in by_entry.values():
+    for lines in await load_entries(db, period_ids):
+        if is_opening_entry(lines):
+            has_opening = True
+            continue
         if any(ln.account_code in OCI_ACCOUNT_CODES for ln in lines):
             # Market movement, which net income leaves out. Nothing was earned or moved.
             if all(
@@ -642,6 +658,7 @@ async def compute_net_income_uses(db: AsyncSession, period_ids: list[UUID]) -> N
         cash_change=cash_change,
         equity_added=equity_added,
         unexplained=net_income + equity_added - cash_change - sum(total.values(), _ZERO),
+        has_opening_balances=has_opening,
     )
 
 
@@ -650,6 +667,7 @@ async def compute_cashflow(
     period_ids: list[UUID] | None,
     range_label: str,
     year: int | None = None,
+    opening_as_beginning: bool = False,
 ) -> CashflowStatement:
     """Indirect-method cash flow for the given periods (or closed periods in
     `year`, or all closed periods since inception if both are None).
@@ -658,6 +676,9 @@ async def compute_cashflow(
     (e.g. RSU vesting, unrealized gains) and (b) changes in credit card balances.
     Investing and financing sections cover direct cash flows to/from long-term
     asset and liability/equity accounts respectively.
+
+    `opening_as_beginning` counts opening balances as cash held at the start, not as flows of
+    the month they were entered in.
     """
     accounts = await _load_accounts(db)
     # True "since inception" aggregates start beginning cash at zero (nothing to
@@ -669,6 +690,21 @@ async def compute_cashflow(
     lines = await _load_lines(db, period_ids, exclude_closing=True)
 
     cash_codes = {code for code, a in accounts.items() if _is_cash_account(a)}
+    opening_cash = _ZERO
+    if opening_as_beginning:
+        by_entry: dict[UUID, list[JournalLine]] = defaultdict(list)
+        for line in lines:
+            by_entry[line.entry_id].append(line)
+        opening = {entry_id for entry_id, group in by_entry.items() if is_opening_entry(group)}
+        opening_cash = sum(
+            (
+                ln.debit_amount - ln.credit_amount
+                for ln in lines
+                if ln.entry_id in opening and ln.account_code in cash_codes
+            ),
+            _ZERO,
+        )
+        lines = [ln for ln in lines if ln.entry_id not in opening]
     wc_codes = {code for code, a in accounts.items() if _is_working_capital_account(a)}
 
     lines_by_entry: dict[UUID, list[JournalLine]] = defaultdict(list)
@@ -773,6 +809,7 @@ async def compute_cashflow(
     net_change = sum((ln.amount for ln in cash_by_account), _ZERO)
     operating_total = net_income + noncash_total + wc_total
     beg_cash = _ZERO if all_periods else await _beginning_cash(db, accounts, period_ids)
+    beg_cash += opening_cash
     end_cash = beg_cash + net_change
 
     return CashflowStatement(

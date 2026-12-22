@@ -114,13 +114,27 @@ async def where_net_income_went(
 ) -> books.NetIncomeReport:
     """What became of net income over a range of months: put into investments and other assets,
     used to pay down debt, or left in cash. The parts add up to net income, and market gains are
-    left out. The place to look for how much was saved, or a savings rate.
+    left out. The place to look for how much was saved. Opening balances are left out too.
 
     Args:
         from_month: The first month, as YYYY-MM.
         to_month: The last month, as YYYY-MM.
     """
     return await _answer(books.net_income_uses(ctx.deps.db, _day(from_month), _day(to_month)))
+
+
+async def retirement_savings_rate(
+    ctx: RunContext[ChatDeps], from_month: Month, to_month: Month
+) -> books.RetirementReport:
+    """The retirement savings rate the dashboard shows: the user's own contributions to
+    retirement accounts as a share of salary and bonus, over closed months. The employer match is
+    given apart.
+
+    Args:
+        from_month: The first month, as YYYY-MM.
+        to_month: The last month, as YYYY-MM.
+    """
+    return await _answer(books.retirement_savings(ctx.deps.db, _day(from_month), _day(to_month)))
 
 
 async def net_worth_trend(
@@ -140,7 +154,7 @@ async def account_activity(
 ) -> books.AccountActivity:
     """One account month by month: how much it changed, and its balance at each month's end.
     For an expense account the change is the amount spent; for a credit card or loan a
-    positive change means more was owed. Use it for a trend or an average.
+    positive change means more was owed. An opening balance is given apart. Use it for a trend or an average.
 
     Args:
         account_code: The six-digit code, from list_accounts.
@@ -216,6 +230,7 @@ books_toolset: FunctionToolset[ChatDeps] = FunctionToolset(
         balance_sheet,
         cash_flow,
         where_net_income_went,
+        retirement_savings_rate,
         net_worth_trend,
         account_activity,
         search_transactions,

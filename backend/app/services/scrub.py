@@ -144,6 +144,19 @@ _P2P_COUNTERPARTY_RE = re.compile(
     rf"(?P<name>(?:[ \t]+{_NAME_WORD}){{1,4}})"
 )
 
+# The same names in capitals ("Zelle JOHN SMITH 555-..."). Case can't tell a name from a
+# reference here, so this covers only the rails that pay people (PayPal is mostly shops), and
+# leaves out the words those rails and banks print. Too much hidden is better than a name.
+_NOT_A_NAME = (
+    rf"(?:{_P2P_SKIP}|CNP|CONF|CONFIRMATION|RECURRING|SCHEDULED|ACCT|ACCOUNT|BANK|WEB|PPD|ACH"
+    r"|VISA|CARD|INC|LLC)"
+)
+_P2P_CAPS_COUNTERPARTY_RE = re.compile(
+    r"\b(?i:SQUARE CASH|APPLE CASH|CASH ?APP|POPMONEY|VENMO|ZELLE)\b"
+    rf"(?:[ \t]+(?i:{_P2P_SKIP})\b)*"
+    rf"(?P<name>(?:[ \t]+(?!{_NOT_A_NAME}\b)[A-Z][A-Z'\-]*\.?(?![\w#])){{1,4}})"
+)
+
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]{2,}\b")
 
 # A real separator is required between all three groups, so this can't eat a
@@ -440,6 +453,9 @@ def _scrub(
     )
     working = _sub_callback(
         _P2P_COUNTERPARTY_RE, _replace_p2p_counterparty, working, report, "counterparty"
+    )
+    working = _sub_callback(
+        _P2P_CAPS_COUNTERPARTY_RE, _replace_p2p_counterparty, working, report, "counterparty"
     )
     working = _sub_callback(
         _LABELLED_NAME_RE, partial(_replace_labelled_name, report=report), working, report, "name"
