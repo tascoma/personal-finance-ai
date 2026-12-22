@@ -171,7 +171,7 @@ ledger_toolset: FunctionToolset[PeriodDeps] = FunctionToolset(
 - **One `FunctionToolset` per domain**, with `require_parameter_descriptions=True` so a missing `Args:` entry
   fails at import. Agents register `toolsets=[...]`.
 - **Return small typed objects** (dataclasses or models), not ORM rows or raw dicts.
-- **Tools only read.** Writing is done by code after the run, on the user's say-so (see
+- **Tools only read,** except a chat's `requires_approval=True` tools (`app/tools/changes.py`), which run only once the user approves the call's card. Otherwise writing is done by code after the run, on the user's say-so (see
   [Human in the loop](#human-in-the-loop)).
 - **Tools call services; the service scrubs.** Keep these lookups in their own service module, not the one
   that runs the agent: the agent imports the tools, so a tool importing that service would be a cycle.

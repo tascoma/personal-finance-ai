@@ -88,3 +88,26 @@ def test_masked_then_restored_is_the_main_name():
     assert mask.restore(mask.for_llm(text, ALIASES), ALIASES) == (
         "TRANSFER TO Globex Brokerage FROM Acme Bank"
     )
+
+
+def feed(pieces: list[str]) -> list[str]:
+    restorer = mask.StreamRestorer(ALIASES)
+    return [*(restorer.feed(p) for p in pieces), restorer.flush()]
+
+
+def test_a_stream_is_restored_however_it_is_split():
+    text = "Bank A and Broker A, not Bank AB or xBank A. Employer A's **Bank A**"
+    whole = mask.restore(text, ALIASES)
+    assert "Acme Bank" in whole
+    for size in range(1, len(text) + 1):
+        pieces = [text[i : i + size] for i in range(0, len(text), size)]
+        assert "".join(feed(pieces)) == whole
+
+
+def test_a_stream_only_holds_back_what_could_be_an_alias():
+    assert feed(["Hello ", "Ba", "sil. Bank A"]) == ["Hello ", "", "Basil. ", "Acme Bank"]
+
+
+def test_a_stream_without_aliases_passes_through():
+    restorer = mask.StreamRestorer(())
+    assert restorer.feed("Bank A") == "Bank A" and restorer.flush() == ""
