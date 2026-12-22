@@ -104,7 +104,7 @@ def _decode_known(decoded: Decoded) -> list[ExtractedTxn]:
     return statement_mapper.xlsx_to_transactions(decoded.xlsx_rows or [])
 
 
-def _posted_row(txn: RawTransaction, ctx: ParseContext) -> Row:
+def posted_row(txn: RawTransaction, ctx: ParseContext) -> Row:
     account = parse_service.match_paystub_line(
         ctx.paystub_rules, txn.description, is_earning=txn.amount > 0
     )
@@ -162,7 +162,7 @@ async def extractor_cases(
                     RawTransaction.document_id == doc.document_id, RawTransaction.status == "posted"
                 )
             )
-            expected = [_posted_row(t, ctx) for t in posted]
+            expected = [posted_row(t, ctx) for t in posted]
             if not expected:
                 left_out.append(f"{name} (nothing posted)")
                 continue

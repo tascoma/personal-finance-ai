@@ -8,11 +8,16 @@ Usage (from backend/):
     uv run python -m evals.run router --originals ~/path/to/source/documents
     uv run python -m evals.run paystub --originals ~/path/to/source/documents
     (also: mortgage, schema_mapper)
+    uv run python -m evals.run replay --originals ~/path/to/source/documents
 
 The router and extractor evals read each document from the originals folder (one `MM_Month`
 folder per month, or set EVALS_ORIGINALS). The router is scored on the document type and source
 account it picks, an extractor on the rows it reads. `--dry-run` builds the cases, prints the
 count and stops before any model is called.
+
+`replay` runs whole months through production's ingest, each on its own rewound copy of the local
+database, and scores the rows it would post (the latest 3 months unless --months says otherwise).
+It uses the models the app uses: run it on `main` and on a branch to judge a structural change.
 
 A sweep screens every model in `evals/models.py` on the 2 latest months, then confirms the top
 few on every month, several times. With --repeat, the summary shows each model's spread across
@@ -36,12 +41,13 @@ from pathlib import Path
 import logfire
 from pydantic_evals import Dataset
 
-from app.agents.models import CLASSIFIER_MODEL, MODEL_CONCURRENCY, ROUTER_MODEL
+from app.agents.models import AGENT_MODELS, CLASSIFIER_MODEL, MODEL_CONCURRENCY, ROUTER_MODEL
 from app.core.config import get_settings
 from app.core.tracing import setup_tracing
 from app.databases.session import SessionLocal, engine
 from evals import extractors as extractor_eval
 from evals import models as catalog
+from evals import replay as replay_eval
 from evals import router as router_eval
 from evals.build import classifier_cases
 from evals.classifier import ClassifierRun, ClassifierScore, Counts, classify_month, misses, score
@@ -274,6 +280,34 @@ async def run_extractor(
         print(pick([(m, c, cost, s, f + broken[m], p) for m, c, cost, s, f, p in summary]))
 
 
+async def run_replay(months: list[date] | None, originals: Path) -> None:
+    url = get_settings().database_url
+    months = months or await replay_eval.latest_months(url)
+    if not months:
+        raise SystemExit("No closed periods with documents to replay.")
+    results, cost, left_out = await replay_eval.replay(url, originals, months)
+
+    OUT_DIR.mkdir(exist_ok=True)
+    out = OUT_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-replay.json"
+    out.write_text(json.dumps([m for r in results for m in r.misses], indent=1))
+    print(f"\nLeft out: {', '.join(left_out) or 'none'}. Misses in {out}")
+    print(f"{'month':8} {'document':20} {'docs':>4} {'stuck':>5} {'rows':>5} {'right':>6} {'account':>7} "
+          f"{'silent':>6} {'amt':>4} {'miss':>5} {'extra':>5} {'flag':>5} {'match':>5} {'secs':>5}")
+
+    def line(month: str, document: str, c: replay_eval.ReplayCounts, seconds: float | None = None) -> None:
+        right = f"{c.right / c.rows:6.1%}" if c.rows else "     -"
+        secs = f"{seconds:5.0f}" if seconds is not None else ""
+        print(f"{month:8} {document:20} {c.docs:4} {c.docs_stuck:5} {c.rows:5} {right} {c.wrong_account:7} "
+              f"{c.silent:6} {c.wrong_amount:4} {c.missed:5} {c.extra:5} {c.flagged:5} {c.matched:5} {secs}")
+
+    for r in results:
+        for document, c in sorted(r.by_type.items()):
+            line(f"{r.start:%Y-%m}", document, c)
+        line(f"{r.start:%Y-%m}", "all", r.total, r.seconds)
+    line("pooled", "all", sum((r.total for r in results), replay_eval.ReplayCounts()))
+    print(f"Cost: {f'${cost:.4f}, ${cost / len(results):.4f} a month' if cost is not None else 'unknown'}")
+
+
 def _spread(scores: list[float]) -> float:
     """One run's noise: the standard deviation across passes, 0 with one pass."""
     return statistics.stdev(scores) if len(scores) > 1 else 0.0
@@ -303,7 +337,7 @@ def pick(summary: list) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    parser.add_argument("agent", choices=["classifier", "router", *extractor_eval.EXTRACTORS])
+    parser.add_argument("agent", choices=["classifier", "router", *extractor_eval.EXTRACTORS, "replay"])
     parser.add_argument("--models", help="comma-separated gateway model names, or 'catalog'; default the agent's")
     parser.add_argument(
         "--originals", default=os.environ.get("EVALS_ORIGINALS"), help="folder of original documents (router, extractors)"
@@ -318,9 +352,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.dry_run and args.agent not in extractor_eval.EXTRACTORS:
         parser.error("--dry-run is only for the extractor evals")
+    if args.agent == "replay" and (args.models or args.screen or args.repeat != 1 or args.no_aliases):
+        parser.error("replay runs the app as it is: only --months and --originals apply")
 
     trace_agents_only()
-    if args.models is None:
+    if args.agent == "replay":
+        models = list(AGENT_MODELS)
+    elif args.models is None:
         defaults = {"classifier": CLASSIFIER_MODEL, "router": ROUTER_MODEL}
         defaults |= {name: e.model for name, e in extractor_eval.EXTRACTORS.items()}
         models = [defaults[args.agent]]
@@ -334,7 +372,9 @@ def main() -> None:
         if not args.originals:
             raise SystemExit(f"The {args.agent} eval needs --originals (or EVALS_ORIGINALS).")
         folder = Path(args.originals).expanduser()
-        if args.agent == "router":
+        if args.agent == "replay":
+            asyncio.run(run_replay(months, folder))
+        elif args.agent == "router":
             asyncio.run(run_router(models, months, args.repeat, folder, screen=args.screen))
         else:
             asyncio.run(run_extractor(
