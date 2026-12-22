@@ -104,6 +104,13 @@ _LABELLED_ID_RE = re.compile(
 # as "Description=REF 8829384719283, ChkRef=".
 _LONG_NUMBER_RE = re.compile(r"(?<![\d$])(?<![\d][.,])\d[\d-]{7,}\d(?![\d])(?![.,]\d)")
 
+# A short letter prefix glued to 7+ digits: how brokers write account numbers ("Z12345678").
+# The digits alone are too few for the rule above. Six digits is a terminal or store number
+# ("AR000092"), which the classifier needs, and a date in a filename ("OZK20261130") is kept.
+_PREFIXED_ID_RE = re.compile(
+    r"(?<![\w$])[A-Za-z]{1,3}-?(?!20\d\d(?:0[1-9]|1[0-2])[0-3]\d(?!\d))\d{7,}(?!\w)(?![.,]\d)"
+)
+
 # Dates _LONG_NUMBER_RE would otherwise swallow, e.g. 04-30-2026.
 _DATE_LIKE_RE = re.compile(r"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})$")
 
@@ -453,6 +460,9 @@ def _scrub(
         working = _redact_name_above_address(working, report)
 
     working = _sub_literal(_URL_RE, "[URL]", working, report, "url")
+    working = _sub_callback(
+        _PREFIXED_ID_RE, lambda m: f"[ACCT {last4(m.group())}]", working, report, "account"
+    )
     working = _sub_callback(_LONG_NUMBER_RE, _replace_long_number, working, report, "number")
 
     return _restore_keep_terms(working, parked), report

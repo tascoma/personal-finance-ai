@@ -625,3 +625,20 @@ def test_a_merge_field_with_a_value_interleaved_is_redacted():
 
 def test_a_merge_field_without_digits_is_kept():
     assert scrubbed("Address N«CurrentServicerFullName»") == "Address N«CurrentServicerFullName»"
+
+
+@pytest.mark.parametrize("kind", ["document", "description"])
+@pytest.mark.parametrize("number", ["Z12345678", "z12345678", "X-12345678", "ABC1235678"])
+def test_letter_prefixed_account_numbers_are_masked(kind, number):
+    scrubbed, report = for_llm(f"FID BKG SVC LLC MONEYLINE {number} 7WF8S", kind)
+    assert scrubbed == "FID BKG SVC LLC MONEYLINE [ACCT ••5678] 7WF8S"
+    assert report.counts == {"account": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ATM WITHDRAWAL ROGERS AR AR000092 005584", "AMAZON RETA* BQ8MG4C33 SEATTLE WA",
+     "BP#8517484FIVESTAR QPS", "OZK20261130.csv", "USD1234567.00", "BEST BUY 00011486"],
+)
+def test_store_order_and_date_codes_are_not_account_numbers(text):
+    assert for_llm(text, "description")[0] == text
