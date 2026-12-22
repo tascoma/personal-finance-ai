@@ -9,6 +9,7 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
+from pydantic_evals import Case, Dataset
 
 from app.agents.classifier import classifier_agent
 from app.agents.deps import ClassifierDeps
@@ -16,6 +17,7 @@ from app.core import config
 from app.core.config import Settings
 from app.core.tracing import setup_tracing
 from app.services.history import History
+from evals import run as evals_run
 
 SECRET = "98765"
 DEPS = ClassifierDeps(history=History())
@@ -74,3 +76,19 @@ def test_tracing_is_off_without_a_token(monkeypatch: pytest.MonkeyPatch):
     setup_tracing(Settings(_env_file=None, logfire_token=None))
     setup_tracing(Settings(_env_file=None, logfire_token=SecretStr("")))
     assert not config.get_settings().logfire_token  # tests never send traces, whatever is in .env
+
+
+async def test_eval_runs_trace_the_agent_but_not_the_case(traces, monkeypatch):
+    """pydantic_evals puts each case's inputs on its spans, and ours hold raw rows."""
+    monkeypatch.setattr(evals_run, "setup_tracing", lambda _settings: None)  # `traces` did it
+    evals_run.trace_agents_only()
+
+    async def task(prompt: str) -> str:
+        await classifier_agent.run(prompt, model=TestModel(call_tools=[]), deps=DEPS)
+        return prompt
+
+    dataset = Dataset(name="t", cases=[Case(name="c", inputs=SECRET, metadata=SECRET)])
+    await dataset.evaluate(task, progress=False)
+
+    assert any(s.name.startswith("invoke_agent") for s in traces.get_finished_spans())
+    assert SECRET not in spans_text(traces)

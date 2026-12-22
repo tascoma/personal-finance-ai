@@ -303,12 +303,12 @@ def _apply_mapping(
     return results
 
 
-def _headers_and_rows(rows: list[dict[str, str]]) -> tuple[list[str], list[list[Any]]]:
+def csv_headers_and_rows(rows: list[dict[str, str]]) -> tuple[list[str], list[list[Any]]]:
     headers = list(rows[0].keys())
     return headers, [[r.get(h) for h in headers] for r in rows]
 
 
-def _xlsx_headers_and_rows(rows: list[list[Any]]) -> tuple[list[str], list[list[Any]]]:
+def xlsx_headers_and_rows(rows: list[list[Any]]) -> tuple[list[str], list[list[Any]]]:
     headers = [str(h) if h is not None else "" for h in rows[0]]
     return headers, list(rows[1:])
 
@@ -324,7 +324,7 @@ def _missing_columns_error(headers: Sequence[str]) -> ParseError:
 def csv_to_transactions(rows: list[dict[str, str]]) -> list[ExtractedTxn]:
     if not rows:
         raise ParseError("No CSV rows to map")
-    headers, data_rows = _headers_and_rows(rows)
+    headers, data_rows = csv_headers_and_rows(rows)
     mapping = _resolve_columns(headers)
     if mapping is None:
         raise _missing_columns_error(headers)
@@ -334,7 +334,7 @@ def csv_to_transactions(rows: list[dict[str, str]]) -> list[ExtractedTxn]:
 def xlsx_to_transactions(rows: list[list[Any]]) -> list[ExtractedTxn]:
     if not rows:
         raise ParseError("No XLSX rows to map")
-    headers, data_rows = _xlsx_headers_and_rows(rows)
+    headers, data_rows = xlsx_headers_and_rows(rows)
     mapping = _resolve_columns(headers)
     if mapping is None:
         raise _missing_columns_error(headers)
@@ -434,13 +434,23 @@ async def _to_transactions_async(
         return _apply_mapping(mapping, headers, data_rows), False
 
     logger.info("No deterministic column mapping for %s — asking the schema mapper", list(headers))
+    return await map_with_agent(headers, data_rows, redact_terms, aliases), True
+
+
+async def map_with_agent(
+    headers: Sequence[str],
+    data_rows: Sequence[Sequence[Any]],
+    redact_terms: Sequence[PrivateTerm] = (),
+    aliases: mask.Aliases = (),
+) -> list[ExtractedTxn]:
+    """Ask the schema mapper to name the columns, then decode the rows with its answer."""
     prompt = mask.for_llm(_build_schema_prompt(headers, data_rows, redact_terms), aliases)
     resolved = mask.restore(
         (await schema_mapper_agent.run(prompt, model=get_model(SCHEMA_MAPPER_MODEL))).output, aliases
     )
     mapping = _mapping_from_agent(resolved, headers)
     logger.info("Schema mapper resolved %s (%s)", mapping, resolved.reason)
-    return _apply_mapping(mapping, headers, data_rows), True
+    return _apply_mapping(mapping, headers, data_rows)
 
 
 async def csv_to_transactions_async(
@@ -448,7 +458,7 @@ async def csv_to_transactions_async(
 ) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No CSV rows to map")
-    return await _to_transactions_async(*_headers_and_rows(rows), redact_terms, aliases)
+    return await _to_transactions_async(*csv_headers_and_rows(rows), redact_terms, aliases)
 
 
 async def xlsx_to_transactions_async(
@@ -456,4 +466,4 @@ async def xlsx_to_transactions_async(
 ) -> tuple[list[ExtractedTxn], bool]:
     if not rows:
         raise ParseError("No XLSX rows to map")
-    return await _to_transactions_async(*_xlsx_headers_and_rows(rows), redact_terms, aliases)
+    return await _to_transactions_async(*xlsx_headers_and_rows(rows), redact_terms, aliases)

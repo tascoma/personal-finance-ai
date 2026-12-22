@@ -26,6 +26,7 @@ from app.services import mask
 from app.services import parse as parse_service
 from app.services import route as route_service
 from app.services.parse import ParseError, decode
+from evals.build import original_path
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +62,6 @@ class RouterRun:
 RouterCase = Case[RouterInputs, Any, RouterKey]
 
 
-def _month_folder(folder: Path, month: date) -> Path | None:
-    return next(iter(sorted(folder.glob(f"{month.month:02d}_*"))), None)
-
-
 async def router_cases(
     db: AsyncSession, folder: Path, months: Sequence[date] | None = None
 ) -> tuple[list[RouterCase], list[str]]:
@@ -90,11 +87,10 @@ async def router_cases(
 
     cases: list[RouterCase] = []
     for start, docs in by_period.items():
-        month_dir = _month_folder(folder, start)
         found, digests = [], []
         for doc in docs:
-            path = month_dir / doc.file_name if month_dir else None
-            if path is None or not path.is_file():
+            path = original_path(folder, start, doc.file_name)
+            if path is None:
                 missing.append(f"{start:%Y-%m} {doc.document_type}")
                 continue
             try:

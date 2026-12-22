@@ -8,6 +8,7 @@ chart of accounts. Rows that history matches in code never reach the model, as i
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from pydantic_evals import Case
@@ -27,6 +28,13 @@ from app.services.scrub import PrivateTerm
 
 # The documents whose rows the classifier sees. Paystub and mortgage rows are mapped in code.
 CLASSIFIED_TYPES = ("bank_statement", "credit_card")
+
+
+def original_path(folder: Path, month: date, file_name: str) -> Path | None:
+    """`<folder>/<MM>_<Month>/<file name>`, or None if there's no such file."""
+    month_dir = next(iter(sorted(folder.glob(f"{month.month:02d}_*"))), None)
+    path = month_dir / file_name if month_dir else None
+    return path if path and path.is_file() else None
 
 
 @dataclass
