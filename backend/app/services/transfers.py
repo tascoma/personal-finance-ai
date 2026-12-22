@@ -2,7 +2,7 @@
 
 A paystub's net pay, a mortgage payment and a card payment each show up again on the bank
 statement. The other document's entry stands, and the bank row is matched to it, so posting
-skips it (`RawTransaction.is_copy`). See docs/plans/source-accounts-and-transfers.md.
+skips it (`RawTransaction.is_copy`). See docs/plans/completed/source-accounts-and-transfers.md.
 
 Matching is code, not AI. It runs over the whole period after every ingest, so the order
 documents are uploaded in doesn't matter, and it only ever adds matches: a row matched

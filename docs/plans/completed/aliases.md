@@ -1,6 +1,6 @@
 # Aliases
 
-**Status:** in `main` (#83, 2026-12-21), aliases added on staging. Left: the aliases on prod, with the next release (step 5). Came before [agent evals](agent-evals.md) step 2, the first time statements go to OpenAI and Google.
+**Status:** done. In `main` (#83) and on prod since 2026-12-21, with the aliases added on staging and prod. Came before [agent evals](../agent-evals.md) step 2, the first time statements go to OpenAI and Google.
 
 ## Goal
 
@@ -35,7 +35,7 @@ Tool results are masked at load, where they're scrubbed: `history.load` (descrip
 `get_model` is unchanged. Instructions are fixed text in the code, which never holds real names, so they aren't masked.
 
 ### Not covered
-- **A new tool or prompt that forgets to mask.** The same discipline as scrubbing: anything new that sends text masks it. The [assistant](assistant.md)'s tools will need it.
+- **A new tool or prompt that forgets to mask.** The same discipline as scrubbing: anything new that sends text masks it. The [assistant](../assistant.md)'s tools will need it.
 - **Retry messages** echo the model's own (masked) output, so they need nothing.
 - **Traces** already leave out content (`include_content=False`).
 
@@ -51,7 +51,9 @@ One PR.
 3. `/api/terms` and the Accounts page: add an alias (name and alias), list and delete. The alias must be a word plus a capital letter; the first name added for an alias is its main name.
 4. Tests: masking is case-insensitive, whole-word and spaces-optional ("EJ" not in "PROJECT"); restoring is exact-case, goes to the main name and leaves "Employer contribution" alone; `restore` walks structured outputs; a classify run's prompt and tool results carry no real institution names while the history tool searches real ones; the router sees "Checking – Bank A" in both the accounts and the digest; a PDF statement's prompt is masked and its rows are saved with real names; ledger tool text is masked.
 5. Add the aliases on staging and prod (by hand on the Accounts page; prod after a check-in), run the classifier eval with and without aliases, and parse a statement on staging.
-   Steps 1–4 are done (#83). Of step 5: the aliases are on staging, with the card account renamed to end in its last 4 so the router can match its export, and the eval with aliases is within noise of the run without (none of the rows that differ mention a masked name). Left: the same aliases and rename on prod.
+   Steps 1–4 are done (#83). Of step 5: the aliases are on staging, with the card account renamed to end in its last 4 so the router can match its export, and the eval with aliases is within noise of the run without (none of the rows that differ mention a masked name). Prod has the same aliases and rename since 2026-12-21.
+
+   Add aliases one at a time (the Accounts page does). Names added in one transaction share a timestamp, which leaves "first one added" undefined; prod's were given distinct ones.
 
 ## How we'll know it works
 

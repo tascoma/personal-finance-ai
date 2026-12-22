@@ -5,7 +5,7 @@ Revises: c4a7e2b9d013
 Create Date: 2026-12-21 18:00:00.000000
 
 A bank row matched to the paystub, mortgage or card row that already books the same money
-(docs/plans/source-accounts-and-transfers.md, step 2), and a flag for one unmatched by hand.
+(docs/plans/completed/source-accounts-and-transfers.md, step 2), and a flag for one unmatched by hand.
 
 """
 from collections.abc import Sequence
