@@ -36,6 +36,13 @@ def compare(before: list[dict], after: list[dict]) -> Change:
     return Change(old.total(), new.total(), fixed=old - new, broken=new - old)
 
 
+def check_answered(name: Path, misses: list[dict]) -> None:
+    """Refuse a run whose model calls failed: its unanswered rows would read as a big change."""
+    blank = sum("got" in m and m["got"] is None and m.get("problem") != "missed" for m in misses)
+    if misses and blank > len(misses) / 2:
+        raise SystemExit(f"{name}: {blank} of {len(misses)} misses have no answer. Did its model calls fail?")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("before", type=Path)
@@ -43,6 +50,8 @@ def main() -> None:
     parser.add_argument("--held-out", required=True, help="first held-out month, YYYY-MM")
     args = parser.parse_args()
     before, after = (json.loads(p.read_text()) for p in (args.before, args.after))
+    check_answered(args.before, before)
+    check_answered(args.after, after)
     for name, held_out in (("Worked on", False), ("Held out", True)):
         old, new = (
             [m for m in misses if (m["month"] >= args.held_out) == held_out] for misses in (before, after)

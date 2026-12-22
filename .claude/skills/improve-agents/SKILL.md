@@ -40,7 +40,7 @@ If the change can be checked on saved results (a flag rule, a history rule), do 
 On a branch, in a worktree if other work is open, with tests, following `docs/agents.md`.
 
 ### 4. Prove it
-Run the same eval with the same `--repeat` before and after, then:
+Run the same eval with the same `--repeat` before and after, check that both show 0 under `fail`, then:
 
 ```bash
 uv run python -m evals.compare evals/out/<before>.json evals/out/<after>.json --held-out <YYYY-MM>

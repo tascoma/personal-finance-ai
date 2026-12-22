@@ -1,6 +1,8 @@
 import json
 import sys
 
+import pytest
+
 from evals import compare as cmp
 
 
@@ -27,3 +29,10 @@ def test_the_report_counts_held_out_months_apart(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Worked on: 1 misses -> 0 (fixed 1, broke 0)" in out
     assert "Held out: 1 misses -> 2 (fixed 0, broke 1)" in out
+
+
+def test_a_run_whose_calls_failed_is_refused(tmp_path):
+    failed = [_miss("2026-01", x, got=None) for x in "AB"] + [_miss("2026-01", "C")]
+    with pytest.raises(SystemExit, match="2 of 3 misses have no answer"):
+        cmp.check_answered(tmp_path / "x.json", failed)
+    cmp.check_answered(tmp_path / "x.json", [_miss("2026-01", "A"), *failed[1:]])
